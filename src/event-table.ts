@@ -34,6 +34,7 @@ import {
   sourceAt,
 } from "./conditions";
 import type { Connection, Row } from "./connection";
+import { InsertQueue } from "./insert-queue";
 import { pickedFrom } from "./picked";
 import { type Bindable, Statement } from "./statement";
 
@@ -57,6 +58,7 @@ const asDate = (cell: Cell) => (cell === null ? null : new Date(Number(cell)));
  */
 export class EventTable {
   readonly #connection: Connection;
+  readonly #inserts: InsertQueue;
   readonly #name: string;
   readonly #timeField: string;
   readonly #types: FieldTypes;
@@ -65,6 +67,7 @@ export class EventTable {
 
   constructor(connection: Connection, schema: EventStreamSchema) {
     this.#connection = connection;
+    this.#inserts = new InsertQueue(connection, schema.name);
     this.#name = schema.name;
     this.#timeField = schema.timeField;
     this.#types = new Map([
@@ -91,7 +94,7 @@ export class EventTable {
         ...cells,
       ]);
     });
-    await this.#connection.insert(this.#name, rows);
+    await this.#inserts.insert(rows);
   }
 
   async read(

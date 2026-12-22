@@ -10,8 +10,9 @@ import { DEFAULT_DATABASE, DEFAULT_URL, type Options } from "./config";
 import { type Bindable, identifier, Statement } from "./statement";
 
 /**
- * An append holds a connection until ClickHouse flushes its batch, up to 200 ms.
- * With the 10 connections of the driver, a process appends about 50 times a second.
+ * An insert holds a connection until ClickHouse flushes it, up to 200 ms, and
+ * each stream may run two. With the 10 connections of the driver, five busy
+ * streams would keep every read waiting.
  */
 const MAX_CONNECTIONS = 100;
 
@@ -22,6 +23,8 @@ type Cell = string | number | boolean | null;
 
 /** A row as `JSONCompactEachRow` gives it: the selected values in order. */
 export type Row = Cell[];
+
+export type NewRow = Readonly<Record<string, Bindable>>;
 
 export class Connection {
   readonly #client: ClickHouseClient;
@@ -112,22 +115,39 @@ export class Connection {
     await this.rows(query, statement, settings);
   }
 
-  /** Resolves once ClickHouse stored the rows, batched with those of other calls. */
+  /**
+   * Resolves once ClickHouse stored the rows. A `shared` flush writes them with
+   * the inserts that reach the server meanwhile, and one refused row fails all
+   * of those. Rows flushed `alone` cost ClickHouse a part of their own.
+   */
   async insert(
     name: string,
-    values: readonly Record<string, Bindable>[],
+    values: readonly NewRow[],
+    flush: "shared" | "alone",
   ): Promise<void> {
     await this.#client.insert({
       table: this.table(name),
       values,
       format: "JSONEachRow",
       clickhouse_settings: {
-        async_insert: 1,
+        async_insert: flush === "shared" ? 1 : 0,
         wait_for_async_insert: 1,
         input_format_skip_unknown_fields: 0,
         max_partitions_per_insert_block: "0",
       },
     });
+  }
+
+  /**
+   * Whether an insert of no row succeeds now. It fails on a table that is gone,
+   * read-only or has too many parts, where the rows of an insert are not at fault.
+   */
+  async takesInserts(name: string): Promise<boolean> {
+    const table = this.table(name);
+    return this.run(`INSERT INTO ${table} SELECT * FROM ${table} LIMIT 0`).then(
+      () => true,
+      () => false,
+    );
   }
 
   /**

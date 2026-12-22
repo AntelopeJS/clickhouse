@@ -4,16 +4,18 @@ import * as eventStore from "@antelopejs/interface-event-store";
 import type { Options } from "./config";
 import { Connection } from "./connection";
 import { applyRetentionDaily } from "./daily-retention";
-import { createProvider } from "./provider";
+import { createProvider, type EventStore } from "./provider";
 
 export type { Options } from "./config";
 
 let connection: Connection | undefined;
+let store: EventStore | undefined;
 let stopRetention: (() => void) | undefined;
 
 export async function construct(options?: Options): Promise<void> {
   connection = await Connection.open(options);
-  ImplementInterface(eventStore, { internal: createProvider(connection) });
+  store = createProvider(connection);
+  ImplementInterface(eventStore, { internal: store.provider });
 }
 
 export function start(): void {
@@ -25,6 +27,8 @@ export function stop(): void {
 }
 
 export async function destroy(): Promise<void> {
+  await store?.appendsSettled();
   await connection?.close();
+  store = undefined;
   connection = undefined;
 }

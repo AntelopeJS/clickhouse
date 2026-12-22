@@ -1,7 +1,9 @@
 import {
+  type EventPartition,
   type EventStoreProvider,
   type EventStreamDefinition,
   IsIncompatibleStreamError,
+  type StoredEvent,
 } from "@antelopejs/interface-event-store";
 
 import type { Connection } from "./connection";
@@ -19,8 +21,14 @@ interface DeclaredStream {
   table: () => Promise<EventTable>;
 }
 
-export function createProvider(connection: Connection): EventStoreProvider {
+export interface EventStore {
+  provider: EventStoreProvider;
+  appendsSettled: () => Promise<void>;
+}
+
+export function createProvider(connection: Connection): EventStore {
   const streams = new Map<string, DeclaredStream>();
+  const appends = new Set<Promise<void>>();
   let lastTurn: Promise<unknown> = Promise.resolve();
 
   function inTurn<Result>(task: () => Promise<Result>): Promise<Result> {
@@ -51,7 +59,15 @@ export function createProvider(connection: Connection): EventStoreProvider {
     };
   }
 
-  return {
+  async function store(
+    partition: EventPartition,
+    events: readonly StoredEvent[],
+  ): Promise<void> {
+    const table = await tableOf(partition.stream);
+    await table.append(partition, events);
+  }
+
+  const provider: EventStoreProvider = {
     streams: {
       register(name, definition) {
         const table = convergedTable(definition);
@@ -65,8 +81,13 @@ export function createProvider(connection: Connection): EventStoreProvider {
       },
     },
     async append(partition, events) {
-      const table = await tableOf(partition.stream);
-      await table.append(partition, events);
+      const append = store(partition, events);
+      appends.add(append);
+      try {
+        await append;
+      } finally {
+        appends.delete(append);
+      }
     },
     async read(selection, page) {
       const table = await tableOf(selection.stream);
@@ -94,6 +115,12 @@ export function createProvider(connection: Connection): EventStoreProvider {
     async listTenants(stream) {
       const table = await tableOf(stream);
       return table.listTenants();
+    },
+  };
+  return {
+    provider,
+    async appendsSettled() {
+      while (appends.size > 0) await Promise.allSettled(appends);
     },
   };
 }

@@ -1,4 +1,5 @@
 import {
+  type EventStreamDefinition,
   EventField,
   Filterable,
   GetEventStream,
@@ -9,6 +10,8 @@ import {
 } from "@antelopejs/interface-event-store";
 import assert from "node:assert/strict";
 
+import { Connection } from "../connection";
+import { createProvider } from "../provider";
 import { at, newStreamName, newWorkspace, Server } from "./helpers/server";
 
 const NAME = newStreamName();
@@ -71,5 +74,29 @@ describe("appends made at once", () => {
     assert.equal(await clicks.count(), 2000);
     const inserts = (await server.inserts(NAME)) - before;
     assert.ok(inserts <= 10, `ClickHouse got ${inserts} inserts`);
+  });
+
+  it("are stored when the module stops before they are", async () => {
+    const connection = await Connection.open(Server.options());
+    const { provider, appendsSettled } = createProvider(connection);
+    const definition: EventStreamDefinition = {
+      name: newStreamName(),
+      scope: "project",
+      timeField: "at",
+      fields: { at: { type: "date", filterable: true } },
+      retention: "forever",
+    };
+    provider.streams.register(definition.name, definition);
+    const appends = Array.from({ length: 2000 }, (_, index) =>
+      provider.append({ stream: definition.name }, [
+        { _id: `${index}`, at: at("03:00:00") },
+      ]),
+    );
+
+    await appendsSettled();
+    await connection.close();
+
+    assert.equal(await server.storedRows(definition.name), 2000);
+    await Promise.all(appends);
   });
 });
