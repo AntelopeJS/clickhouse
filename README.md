@@ -122,6 +122,7 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 - When the project stops, the module stores the appends it accepted before it closes. AntelopeJS gives the whole stop 10 seconds, so an `append` that has not resolved by then, because ClickHouse is slow or down, may be lost.
 - `purge` and `rewrite` are ClickHouse mutations. They resolve when reads return the new state. Each one rewrites the parts that hold a match, so prefer one call on many events to many calls on one.
 - Dates must fall between 1900 and 2299. An event with another date is refused.
+- Half an emoji, left where a text was cut, is stored as `U+FFFD`. An `_id` or a workspace id that holds one is refused.
 
 ### Retention
 

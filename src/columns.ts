@@ -112,7 +112,14 @@ export function storedOf(type: EventFieldType, value: EventValue): Bindable {
     return dateText(value);
   }
   if (value === null) return null;
-  return type === "json" || isJsonObject(value) ? jsonText(value) : value;
+  if (type === "json" || isJsonObject(value)) return jsonText(value);
+  return isString(value) ? value.toWellFormed() : value;
+}
+
+/** The id of an event or a workspace. As U+FFFD, a half would merge two ids. */
+export function identityOf(id: string): string {
+  if (id.isWellFormed()) return id;
+  throw new TypeError(`Half an emoji in the id ${JSON.stringify(id)}`);
 }
 
 /** What to select of a column for {@link scalarOf} to read. */

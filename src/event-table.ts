@@ -17,6 +17,7 @@ import {
   columnNameOf,
   columnOf,
   ID_COLUMN,
+  identityOf,
   isJsonObject,
   jsonOf,
   operandOf,
@@ -84,13 +85,14 @@ export class EventTable {
     { tenantId = "" }: EventPartition,
     events: readonly StoredEvent[],
   ): Promise<void> {
-    const rows = events.map((event) => {
-      const cells = Object.entries(event).map(([field, value]) => {
+    const rows = events.map(({ _id, ...fields }) => {
+      const cells = Object.entries(fields).map(([field, value]) => {
         const stored = storedOf(this.#typeOf(field), value);
         return [columnNameOf(field), stored] as const;
       });
       return Object.fromEntries<Bindable>([
-        [TENANT_COLUMN, tenantId],
+        [TENANT_COLUMN, identityOf(tenantId)],
+        [ID_COLUMN, identityOf(_id)],
         ...cells,
       ]);
     });
@@ -348,7 +350,7 @@ export class EventTable {
     { tenantId = "", from, to }: EventSelection,
   ): string {
     return allOf([
-      `${TENANT_COLUMN} = ${statement.bind("String", tenantId)}`,
+      `${TENANT_COLUMN} = ${statement.bind("String", identityOf(tenantId))}`,
       ...(from ? [`${this.#time} >= ${this.#date(statement, from)}`] : []),
       ...(to ? [`${this.#time} < ${this.#date(statement, to)}`] : []),
     ]);
