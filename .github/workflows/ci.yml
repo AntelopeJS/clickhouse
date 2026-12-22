@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: Run the nightly tier, with the Windows jobs and Stress
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: AntelopeJS/.github/.github/workflows/ci-node.yml@v2
+    with:
+      node-versions: "[22, 24]"
+      docs-files: |
+        README.md
+      renovate-sync: false
+      test-job: true
+      # The tests start ClickHouse in a Linux container, which the Windows runners cannot run.
+      windows: false
+      extra-commands-job: true
+      extra-commands: |
+        CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.3-alpine pnpm run test
+        CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.12-alpine pnpm run test
+      affected-tests: true
+      nightly: ${{ inputs.nightly == true }}
+    permissions:
+      contents: read
+  renovate-sync:
+    if: >-
+      github.event_name == 'pull_request' && startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+    uses: AntelopeJS/.github/.github/workflows/ci-renovate-sync.yml@v2
+    secrets:
+      RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+  verdict:
+    needs: [ci, renovate-sync]
+    if: ${{ !cancelled() }}
+    permissions: {}
+    uses: AntelopeJS/.github/.github/workflows/ci-verdict.yml@v2
+    with:
+      needs: ${{ toJSON(needs) }}
+      required: '["ci"]'

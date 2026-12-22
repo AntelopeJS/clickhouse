@@ -1,0 +1,7 @@
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - "@antelopejs/*"
+allowBuilds:
+  lefthook: false
+overrides:
+  "@antelopejs/interface-event-store": file:vendor/antelopejs-interface-event-store-0.1.0.tgz
