@@ -126,7 +126,7 @@ export class EventTable {
       `SELECT count(), toUnixTimestamp64Milli(${isAscending ? "max" : "min"}(_at))
       FROM (
         SELECT ${this.#time} AS _at FROM ${this.#table} WHERE ${where}
-        ORDER BY ${this.#time} ${sort.direction}
+        ORDER BY ${TENANT_COLUMN} ${sort.direction}, ${this.#time} ${sort.direction}
         LIMIT ${statement.bind("UInt64", depth)}
       )`,
       statement,
@@ -154,9 +154,12 @@ export class EventTable {
     ].filter(([root]) => root !== ID_COLUMN);
     const key = `(${this.#time}, ${ID_COLUMN})`;
     const nulls = sort.direction === "asc" ? "FIRST" : "LAST";
-    const order = [...new Set([sort.field, this.#timeField, ID_COLUMN])]
-      .map((field) => `${columnOf(field)} ${sort.direction} NULLS ${nulls}`)
-      .join(", ");
+    const order = [
+      `${TENANT_COLUMN} ${sort.direction}`,
+      ...[...new Set([sort.field, this.#timeField, ID_COLUMN])].map(
+        (field) => `${columnOf(field)} ${sort.direction} NULLS ${nulls}`,
+      ),
+    ].join(", ");
     const rows = await this.#connection.rows(
       `SELECT ${[ID_COLUMN, ...columns.map(([root]) => selected(this.typeAt(root), columnOf(root)))].join(", ")}
       FROM ${this.#table} FINAL
@@ -347,7 +350,7 @@ export class EventTable {
     const [found] = await this.#connection.rows(
       `SELECT ${selected("date", this.#time)} FROM ${this.#table}
       WHERE ${this.#whereKey(statement, range)}
-      ORDER BY ${this.#time} LIMIT 1`,
+      ORDER BY ${TENANT_COLUMN}, ${this.#time} LIMIT 1`,
       statement,
     );
     return found && new Date(Number(found[0]));

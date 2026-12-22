@@ -4,6 +4,7 @@ import {
   Filterable,
   GetEventStream,
   internal,
+  ProjectEvent,
   RegisterEventStream,
   TimeField,
   WorkspaceEvent,
@@ -22,6 +23,13 @@ class View extends WorkspaceEvent {
   @TimeField() declare at: Date;
   @Filterable() @EventField("string") declare path: string;
   @EventField("json") declare details: { agent: string };
+}
+
+const PROJECT_NAME = newStreamName();
+
+@RegisterEventStream(PROJECT_NAME, { retention: "forever" })
+class Request extends ProjectEvent {
+  @TimeField() declare at: Date;
 }
 
 describe("one million events", () => {
@@ -73,5 +81,38 @@ describe("one million events", () => {
 
     assert.equal(events[0]._id, "999993");
     assert.ok(rows < EVENTS / WORKSPACES, `the page read ${rows} rows`);
+  });
+});
+
+describe("one million events of the whole project", () => {
+  let server: Server;
+
+  before(async () => {
+    server = await Server.connect();
+    await GetEventStream(Request).count();
+    await server.run(
+      `INSERT INTO ${server.table(PROJECT_NAME)} (_tenantId, at, _id)
+      SELECT '', toDateTime64('${FIRST_DAY}', 3, 'UTC') + toIntervalSecond(number * 2),
+        toString(number)
+      FROM numbers(${EVENTS})`,
+    );
+  });
+
+  after(async () => {
+    internal.streams.unregister(PROJECT_NAME);
+    await server.close();
+  });
+
+  it("reads either end without reading the whole stream", async () => {
+    const newest = await GetEventStream(Request).read({ limit: 50 });
+    const oldest = await GetEventStream(Request).read({
+      limit: 50,
+      sort: { field: "at", direction: "asc" },
+    });
+    const rows = await server.mostRead(PROJECT_NAME);
+
+    assert.equal(newest.events[0]._id, String(EVENTS - 1));
+    assert.equal(oldest.events[0]._id, "0");
+    assert.ok(rows < EVENTS / 2, `a query read ${rows} rows`);
   });
 });

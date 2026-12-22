@@ -99,6 +99,19 @@ export class Server {
     return { rows: Number(rows), ms: Number(ms) };
   }
 
+  /** The rows that the heaviest query on a table read, from the log of the server. */
+  async mostRead(stream: string): Promise<number> {
+    const statement = new Statement();
+    const text = statement.bind("String", `%${stream}%`);
+    await this.run("SYSTEM FLUSH LOGS");
+    const [[rows]] = await this.connection.rows(
+      `SELECT max(read_rows) FROM system.query_log
+      WHERE type = 'QueryFinish' AND query_kind = 'Select' AND query LIKE ${text}`,
+      statement,
+    );
+    return Number(rows);
+  }
+
   async close(): Promise<void> {
     await this.connection.close();
   }
