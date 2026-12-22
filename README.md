@@ -162,8 +162,8 @@ A stream with a rollup has no time to live, whatever its retention: ClickHouse w
 
 | Read of 30 days                        | Events stored | Events gone |
 | -------------------------------------- | ------------- | ----------- |
-| Rollup of 26 figures, one row by route | 125 ms        | 50 ms       |
-| Rollup of 26 figures, one row by day   | 125 ms        | 45 ms       |
+| Rollup of 26 figures, one row by route | 130 ms        | 50 ms       |
+| Rollup of 26 figures, one row by day   | 130 ms        | 45 ms       |
 | `aggregate` of 5 figures, by route     | 80 ms         |             |
 
 Keep the events no longer than you need them, and ask for the range you show.
