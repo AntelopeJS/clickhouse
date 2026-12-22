@@ -31,15 +31,22 @@ interface StoredTable {
   ttlSeconds: number;
 }
 
-function isFixed(
-  retention: EventStreamDefinition["retention"],
-): retention is EventRetention {
+type Retention = EventStreamDefinition["retention"];
+
+function isFixed(retention: Retention): retention is EventRetention {
   return typeof retention !== "function";
 }
 
-/** The time to live of a fixed retention, 0 for one that has to be read. */
-function ttlSecondsOf({ retention }: EventStreamDefinition): number {
-  if (!isFixed(retention) || retention === "forever") return 0;
+/**
+ * The time to live of a fixed retention, 0 for one that has to be read. A
+ * stream that has or had a rollup takes none: ClickHouse would delete events
+ * without storing the figures they leave.
+ */
+function ttlSecondsOf(
+  { rollups }: EventStreamSchema,
+  retention: Retention,
+): number {
+  if (rollups || !isFixed(retention) || retention === "forever") return 0;
   const seconds = Math.ceil(retention.days * SECONDS_PER_DAY);
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
 }
@@ -64,17 +71,18 @@ function commentOf({
   scope,
   timeField,
   fields,
+  rollups,
 }: EventStreamSchema): string {
-  return JSON.stringify({ name, scope, timeField, fields });
+  return JSON.stringify({ name, scope, timeField, fields, rollups });
 }
 
 async function create(
   connection: Connection,
-  definition: EventStreamDefinition,
+  schema: EventStreamSchema,
+  seconds: number,
 ): Promise<void> {
-  const { name, timeField, fields } = definition;
+  const { name, timeField, fields } = schema;
   const time = columnOf(timeField);
-  const seconds = ttlSecondsOf(definition);
   const others = Object.entries(fields).filter(
     ([field]) => field !== timeField,
   );
@@ -91,8 +99,8 @@ async function create(
     ENGINE = ReplacingMergeTree(${VERSION_COLUMN})
     PARTITION BY toYYYYMM(${time})
     ORDER BY (${TENANT_COLUMN}, ${time}, ${ID_COLUMN})
-    ${seconds > 0 ? ttlOf(definition, seconds) : ""}
-    COMMENT ${literal(commentOf(definition))}`,
+    ${seconds > 0 ? ttlOf(schema, seconds) : ""}
+    COMMENT ${literal(commentOf(schema))}`,
   );
 }
 
@@ -119,37 +127,44 @@ async function storedTableOf(
   return { schema, ttlSeconds: Number(row[1]) };
 }
 
-/** Creates the table of a stream, or brings it to what is declared now. */
+/**
+ * Creates the table of a schema, or brings it to what is declared now.
+ *
+ * @returns The schema stored, with the rollups no longer declared
+ */
 export async function converge(
   connection: Connection,
-  definition: EventStreamDefinition,
-): Promise<void> {
-  const { name, fields } = definition;
+  declared: EventStreamSchema,
+  retention: Retention,
+): Promise<EventStreamSchema> {
+  const { name } = declared;
   let stored = await storedTableOf(connection, name);
   if (!stored) {
-    await create(connection, definition);
+    const first = CheckStreamEvolution(undefined, declared);
+    await create(connection, first, ttlSecondsOf(first, retention));
     stored = await storedTableOf(connection, name);
   }
   if (!stored) throw new Error(`ClickHouse did not create table ${name}`);
-  const { schema, ttlSeconds } = stored;
-  CheckStreamEvolution(schema, definition);
+  const { schema: before, ttlSeconds } = stored;
+  const schema = CheckStreamEvolution(before, declared);
   const alter = (commands: string, settings?: ClickHouseSettings) =>
     connection.run(
       `ALTER TABLE ${connection.table(name)} ${commands}`,
       undefined,
       settings,
     );
-  const comment = commentOf(definition);
-  if (comment !== commentOf(schema)) {
-    const added = Object.entries(fields)
-      .filter(([field]) => !Object.hasOwn(schema.fields, field))
+  const comment = commentOf(schema);
+  if (comment !== commentOf(before)) {
+    const added = Object.entries(schema.fields)
+      .filter(([field]) => !Object.hasOwn(before.fields, field))
       .map((field) => `ADD COLUMN IF NOT EXISTS ${columnSql(field)}`);
     await alter([...added, `MODIFY COMMENT ${literal(comment)}`].join(", "));
   }
-  const seconds = ttlSecondsOf(definition);
-  if (seconds === ttlSeconds) return;
+  const seconds = ttlSecondsOf(schema, retention);
+  if (seconds === ttlSeconds) return schema;
   if (seconds === 0) await alter("REMOVE TTL");
   else {
-    await alter(`MODIFY ${ttlOf(definition, seconds)}`, { alter_sync: "0" });
+    await alter(`MODIFY ${ttlOf(schema, seconds)}`, { alter_sync: "0" });
   }
+  return schema;
 }

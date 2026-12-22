@@ -4,6 +4,8 @@ import {
   type ClickHouseSettings,
   createClient,
 } from "@clickhouse/client";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DEFAULT_DATABASE, DEFAULT_URL, type Options } from "./config";
@@ -15,6 +17,11 @@ import { type Bindable, identifier, Statement } from "./statement";
  * streams would keep every read waiting.
  */
 const MAX_CONNECTIONS = 100;
+
+/** Lets one insert write rows of any number of months. */
+export const ANY_PARTITIONS: ClickHouseSettings = {
+  max_partitions_per_insert_block: "0",
+};
 
 const FIRST_POLL_MS = 10;
 const SLOWEST_POLL_MS = 1000;
@@ -133,9 +140,30 @@ export class Connection {
         async_insert: flush === "shared" ? 1 : 0,
         wait_for_async_insert: 1,
         input_format_skip_unknown_fields: 0,
-        max_partitions_per_insert_block: "0",
+        ...ANY_PARTITIONS,
       },
     });
+  }
+
+  /**
+   * Runs an `INSERT ... SELECT` that finds these rows in the `input` table
+   * function.
+   */
+  async insertThrough(
+    query: string,
+    { params }: Statement,
+    rows: readonly NewRow[],
+  ): Promise<void> {
+    const { stream } = await this.#client.exec({
+      query: `${query} FORMAT JSONEachRow`,
+      query_params: params,
+      values: Readable.from(rows.map((row) => `${JSON.stringify(row)}\n`)),
+      clickhouse_settings: {
+        input_format_skip_unknown_fields: 0,
+        ...ANY_PARTITIONS,
+      },
+    });
+    await finished(stream.resume());
   }
 
   /**

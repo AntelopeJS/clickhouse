@@ -6,7 +6,6 @@ import type {
   EventMeasureRequest,
   EventPageRequest,
   EventPartition,
-  EventScalar,
   EventSelection,
   EventStreamSchema,
   EventValue,
@@ -18,7 +17,6 @@ import {
   columnOf,
   ID_COLUMN,
   identityOf,
-  isJsonObject,
   jsonOf,
   operandOf,
   scalarOf,
@@ -34,23 +32,19 @@ import {
   not,
   sourceAt,
 } from "./conditions";
-import type { Connection, Row } from "./connection";
+import type { Connection } from "./connection";
 import { InsertQueue } from "./insert-queue";
+import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
 import { pickedFrom } from "./picked";
 import { type Bindable, Statement } from "./statement";
 
 const DEPTH_GROWTH = 4;
 
-type Cell = Row[number];
+/** The rows of a partition between two dates, whatever else they hold. */
+export type DateRange = Omit<EventSelection, "filter">;
 
-interface Output {
-  as: string;
-  sql: string;
-  read: (cell: Cell) => EventScalar | null;
-}
-
-const asNumber = (cell: Cell) => (cell === null ? null : Number(cell));
-const asDate = (cell: Cell) => (cell === null ? null : new Date(Number(cell)));
+/** SQL that is true for the rows to change, else 0 or `NULL`. */
+type RowFilter = (statement: Statement) => string;
 
 /**
  * The table of one stream. A row that repeats the workspace, the date and the
@@ -62,16 +56,16 @@ export class EventTable {
   readonly #inserts: InsertQueue;
   readonly #name: string;
   readonly #timeField: string;
-  readonly #types: FieldTypes;
   readonly #table: string;
   readonly #time: string;
+  readonly types: FieldTypes;
 
   constructor(connection: Connection, schema: EventStreamSchema) {
     this.#connection = connection;
     this.#inserts = new InsertQueue(connection, schema.name);
     this.#name = schema.name;
     this.#timeField = schema.timeField;
-    this.#types = new Map([
+    this.types = new Map([
       [ID_COLUMN, "string"],
       ...Object.entries(schema.fields).map(
         ([field, { type }]) => [field, type] as const,
@@ -87,7 +81,7 @@ export class EventTable {
   ): Promise<void> {
     const rows = events.map(({ _id, ...fields }) => {
       const cells = Object.entries(fields).map(([field, value]) => {
-        const stored = storedOf(this.#typeOf(field), value);
+        const stored = storedOf(this.typeAt(field), value);
         return [columnNameOf(field), stored] as const;
       });
       return Object.fromEntries<Bindable>([
@@ -152,7 +146,7 @@ export class EventTable {
     { sort, after, offset, limit, fields }: EventPageRequest,
   ): Promise<StoredEvent[]> {
     const statement = new Statement();
-    const paths = (fields ?? [...this.#types.keys()]).map((path) =>
+    const paths = (fields ?? [...this.types.keys()]).map((path) =>
       path.split("."),
     );
     const columns = [
@@ -164,7 +158,7 @@ export class EventTable {
       .map((field) => `${columnOf(field)} ${sort.direction} NULLS ${nulls}`)
       .join(", ");
     const rows = await this.#connection.rows(
-      `SELECT ${[ID_COLUMN, ...columns.map(([root]) => selected(this.#typeOf(root), columnOf(root)))].join(", ")}
+      `SELECT ${[ID_COLUMN, ...columns.map(([root]) => selected(this.typeAt(root), columnOf(root)))].join(", ")}
       FROM ${this.#table} FINAL
       WHERE ${this.#whereKey(statement, selection)} AND ${key} IN (
         SELECT ${this.#time}, ${ID_COLUMN} FROM ${this.#table} FINAL
@@ -180,7 +174,7 @@ export class EventTable {
       columns.forEach(([root, wanted], index) => {
         const cell = cells[index];
         if (cell === null) return;
-        const type = this.#typeOf(root);
+        const type = this.typeAt(root);
         const below = wanted.map(([, ...keys]) => keys);
         const value =
           type === "json"
@@ -216,68 +210,67 @@ export class EventTable {
     ];
     const by = grouped.map(({ sql }) => sql).join(", ");
     const rows = await this.#connection.rows(
-      `SELECT ${outputs.map(({ sql }) => sql).join(", ")}
+      `SELECT ${selectedList(outputs)}
       FROM ${this.#table} FINAL
       WHERE ${this.#where(statement, selection)}
       ${by && `GROUP BY ${by}`}`,
       statement,
     );
-    return rows.map((row) =>
-      Object.fromEntries(
-        outputs.map(({ as, read }, index) => [as, read(row[index])]),
-      ),
-    );
+    return rows.map((row) => rowOf(outputs, row));
   }
 
   #group(statement: Statement, group: EventGroupRequest): Output {
     if ("path" in group) {
-      const type = this.#typeOf(group.path.split(".")[0]);
-      const { group: sql } = sourceAt(this.#types, group.path, statement);
-      return {
-        as: group.as,
-        sql: selected(type, sql),
-        read(cell) {
-          if (cell === null) return null;
-          if (type !== "json") return scalarOf(type, cell);
-          const value = jsonOf(cell);
-          return isJsonObject(value) ? null : value;
-        },
-      };
+      const type = this.typeAt(group.path);
+      const { group: sql } = sourceAt(this.types, group.path, statement);
+      return scalarOutput(group.as, type, sql);
     }
-    const time = `toUnixTimestamp64Milli(${this.#time})`;
-    const origin = statement.bind("Int64", group.origin.getTime());
-    const every = statement.bind("Int64", group.everyMs);
     return {
       as: group.as,
-      sql: `${time} - positiveModulo(${time} - ${origin}, ${every})`,
-      read: asDate,
+      sql: this.bucketStart(statement, group),
+      read: (cell) => (cell === null ? null : new Date(Number(cell))),
     };
+  }
+
+  /** The start of the bucket an event falls in, in milliseconds. */
+  bucketStart(
+    statement: Statement,
+    { everyMs, origin }: { everyMs: number; origin: Date },
+  ): string {
+    const time = selected("date", this.#time);
+    const first = statement.bind("Int64", origin.getTime());
+    const every = statement.bind("Int64", everyMs);
+    return `${time} - positiveModulo(${time} - ${first}, ${every})`;
   }
 
   #measure(statement: Statement, measure: EventMeasureRequest): Output {
     const { as, op } = measure;
-    if (op === "count") return { as, sql: "count()", read: asNumber };
-    const source = sourceAt(this.#types, measure.path, statement);
-    if (this.#typeOf(measure.path.split(".")[0]) === "date") {
-      const sql = selected("date", `${op}OrNull(${source.as("date")})`);
-      return { as, sql, read: asDate };
+    if (op === "count") return scalarOutput(as, "number", "count()");
+    const source = sourceAt(this.types, measure.path, statement);
+    if (this.typeAt(measure.path) === "date") {
+      return scalarOutput(as, "date", `${op}OrNull(${source.as("date")})`);
     }
     const figure = `${op}OrNull(${source.as("number")})`;
     const sql = op === "sum" ? `ifNull(${figure}, 0)` : figure;
-    return { as, sql, read: asNumber };
+    return scalarOutput(as, "number", sql);
   }
 
   async purge(selection: EventSelection): Promise<void> {
-    await this.#change(selection, () => "DELETE");
+    await this.#change(selection, this.#filterOf(selection), () => "DELETE");
+  }
+
+  /** Purges the events of a range that also meet a condition in SQL. */
+  async purgeWhere(range: DateRange, filter: RowFilter): Promise<void> {
+    await this.#change(range, filter, () => "DELETE");
   }
 
   async rewrite(
     selection: EventSelection,
     set: Readonly<Record<string, EventValue>>,
   ): Promise<void> {
-    await this.#change(selection, (statement) => {
+    await this.#change(selection, this.#filterOf(selection), (statement) => {
       const assignments = Object.entries(set).map(([field, value]) => {
-        const type = this.#typeOf(field);
+        const type = this.typeAt(field);
         const stored = storedOf(type, value);
         return `${columnOf(field)} = ${statement.bind(`Nullable(${SQL_TYPES[type]})`, stored)}`;
       });
@@ -290,45 +283,65 @@ export class EventTable {
    * one and the filter may miss the others, which would then take its place.
    */
   async #change(
-    selection: EventSelection,
+    range: DateRange,
+    filter: RowFilter | undefined,
     commandOf: (statement: Statement) => string,
   ): Promise<void> {
     const probe = new Statement();
     const [found] = await this.#connection.rows(
-      `SELECT 1 FROM ${this.#table} WHERE ${this.#where(probe, selection)} LIMIT 1`,
+      `SELECT 1 FROM ${this.#table} WHERE ${allOf([this.#whereKey(probe, range), ...(filter ? [filter(probe)] : [])])} LIMIT 1`,
       probe,
     );
     if (!found) return;
-    const missed = await this.#copiesMissedBy(selection);
+    const missed = filter ? await this.#copiesMissedBy(range, filter) : [];
     const statement = new Statement();
     const command = commandOf(statement);
     const matches = [
-      this.#whereFilter(statement, selection),
+      filter?.(statement) ?? "1",
       ...(missed.length > 0
         ? [`${ID_COLUMN} IN ${statement.bind("Array(String)", missed)}`]
         : []),
     ].join(" OR ");
     await this.#connection.mutate(
       this.#name,
-      `${command} WHERE ${this.#whereKey(statement, selection)} AND (${matches})`,
+      `${command} WHERE ${this.#whereKey(statement, range)} AND (${matches})`,
       statement,
     );
   }
 
   /** The events that match the filter and have a copy that does not. */
-  async #copiesMissedBy(selection: EventSelection): Promise<string[]> {
-    if (selection.filter.length === 0) return [];
+  async #copiesMissedBy(
+    range: DateRange,
+    filter: RowFilter,
+  ): Promise<string[]> {
     const statement = new Statement();
-    const key = this.#whereKey(statement, selection);
-    const filter = this.#whereFilter(statement, selection);
+    const key = this.#whereKey(statement, range);
+    const matches = filter(statement);
     const rows = await this.#connection.rows(
       `SELECT DISTINCT ${ID_COLUMN} FROM ${this.#table}
-      WHERE ${key} AND ${not(filter)} AND ${ID_COLUMN} IN (
-        SELECT ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${key} AND ${filter}
+      WHERE ${key} AND ${not(matches)} AND ${ID_COLUMN} IN (
+        SELECT ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${key} AND ${matches}
       )`,
       statement,
     );
     return rows.map(([id]) => String(id));
+  }
+
+  /** The date of the oldest event of a range. */
+  async oldest(range: DateRange): Promise<Date | undefined> {
+    const statement = new Statement();
+    const [found] = await this.#connection.rows(
+      `SELECT ${selected("date", this.#time)} FROM ${this.#table}
+      WHERE ${this.#whereKey(statement, range)}
+      ORDER BY ${this.#time} LIMIT 1`,
+      statement,
+    );
+    return found && new Date(Number(found[0]));
+  }
+
+  /** What follows `FROM` to read each event of a range once. */
+  eventsIn(statement: Statement, range: DateRange): string {
+    return `${this.#table} FINAL WHERE ${this.#whereKey(statement, range)}`;
   }
 
   async listTenants(): Promise<string[]> {
@@ -338,8 +351,10 @@ export class EventTable {
     return rows.map(([tenantId]) => String(tenantId));
   }
 
-  #typeOf(field: string): EventFieldType {
-    const type = this.#types.get(field);
+  /** The type of a field, or of the `json` field that a path leads into. */
+  typeAt(path: string): EventFieldType {
+    const [field] = path.split(".");
+    const type = this.types.get(field);
     if (!type) throw new Error(`${this.#name} has no field ${field}`);
     return type;
   }
@@ -347,7 +362,7 @@ export class EventTable {
   /** The workspace and the dates of a selection, which every copy shares. */
   #whereKey(
     statement: Statement,
-    { tenantId = "", from, to }: EventSelection,
+    { tenantId = "", from, to }: DateRange,
   ): string {
     return allOf([
       `${TENANT_COLUMN} = ${statement.bind("String", identityOf(tenantId))}`,
@@ -358,10 +373,15 @@ export class EventTable {
 
   #whereFilter(statement: Statement, { filter }: EventSelection): string {
     return allOf(
-      filter.map((condition) =>
-        conditionSql(this.#types, condition, statement),
-      ),
+      filter.map((condition) => conditionSql(this.types, condition, statement)),
     );
+  }
+
+  /** The filter of a selection, `undefined` when every event of it matches. */
+  #filterOf(selection: EventSelection): RowFilter | undefined {
+    return selection.filter.length > 0
+      ? (statement) => this.#whereFilter(statement, selection)
+      : undefined;
   }
 
   #where(
