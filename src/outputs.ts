@@ -9,14 +9,12 @@ import type { Row } from "./connection";
 
 type Cell = Row[number];
 
-/** A value to select, its name in a row, and how to read its cell. */
 export interface Output {
   as: string;
   sql: string;
   read: (cell: Cell) => EventScalar | null;
 }
 
-/** A column of a type, `null` where it is empty or holds no scalar. */
 export function scalarOutput(
   as: string,
   type: EventFieldType,

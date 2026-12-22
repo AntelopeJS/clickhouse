@@ -27,7 +27,6 @@ function averageOf(sum: string, count: string): string {
 const totalOf = (part: "sum" | "count", averages: string) =>
   `sum(JSONExtractFloat(${averages}, '${part}'))`;
 
-/** Computes a figure from the events of a bucket. */
 export function countedFigure(
   events: EventTable,
   figure: EventFigureSchema,

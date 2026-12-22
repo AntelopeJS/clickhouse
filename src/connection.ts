@@ -18,7 +18,6 @@ import { type Bindable, identifier, Statement } from "./statement";
  */
 const MAX_CONNECTIONS = 100;
 
-/** Lets one insert write rows of any number of months. */
 export const ANY_PARTITIONS: ClickHouseSettings = {
   max_partitions_per_insert_block: "0",
 };

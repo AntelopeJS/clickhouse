@@ -40,7 +40,6 @@ import { type Bindable, Statement } from "./statement";
 
 const DEPTH_GROWTH = 4;
 
-/** The rows of a partition between two dates, whatever else they hold. */
 export type DateRange = Omit<EventSelection, "filter">;
 
 /** SQL that is true for the rows to change, else 0 or `NULL`. */
@@ -259,7 +258,6 @@ export class EventTable {
     await this.#change(selection, this.#filterOf(selection), () => "DELETE");
   }
 
-  /** Purges the events of a range that also meet a condition in SQL. */
   async purgeWhere(range: DateRange, filter: RowFilter): Promise<void> {
     await this.#change(range, filter, () => "DELETE");
   }
@@ -327,7 +325,6 @@ export class EventTable {
     return rows.map(([id]) => String(id));
   }
 
-  /** The date of the oldest event of a range. */
   async oldest(range: DateRange): Promise<Date | undefined> {
     const statement = new Statement();
     const [found] = await this.#connection.rows(
@@ -351,7 +348,6 @@ export class EventTable {
     return rows.map(([tenantId]) => String(tenantId));
   }
 
-  /** The type of a field, or of the `json` field that a path leads into. */
   typeAt(path: string): EventFieldType {
     const [field] = path.split(".");
     const type = this.types.get(field);
@@ -377,7 +373,6 @@ export class EventTable {
     );
   }
 
-  /** The filter of a selection, `undefined` when every event of it matches. */
   #filterOf(selection: EventSelection): RowFilter | undefined {
     return selection.filter.length > 0
       ? (statement) => this.#whereFilter(statement, selection)

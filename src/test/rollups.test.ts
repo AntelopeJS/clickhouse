@@ -33,7 +33,6 @@ function declareCalls(name: string, retention: EventRetention) {
   return Call;
 }
 
-/** Declares a stream and its rollup, and opens both for a workspace. */
 function openCalls(
   name: string,
   tenantId: string,

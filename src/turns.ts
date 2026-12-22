@@ -1,4 +1,3 @@
-/** Runs each task once the one before has settled. */
 export type Turns = <Result>(task: () => Promise<Result>) => Promise<Result>;
 
 export function createTurns(): Turns {

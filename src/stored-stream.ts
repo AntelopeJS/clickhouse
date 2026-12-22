@@ -38,7 +38,6 @@ export class StoredStream {
     this.events = events;
   }
 
-  /** Brings the tables of a stream to what is declared now. */
   static async open(
     connection: Connection,
     definition: EventStreamDefinition,
