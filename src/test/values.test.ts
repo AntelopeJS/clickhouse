@@ -79,6 +79,40 @@ describe("text", () => {
       1,
     );
   });
+
+  it("stores half an emoji as U+FFFD, wherever it sits", async () => {
+    const requests = newLog();
+    const uris = [
+      "cut \ud83e",
+      "\udd8c cut",
+      "a\ud83eb\udd8cc",
+      "\udd8c\ud83e",
+      "🦌",
+    ];
+    await requests.append(
+      uris.map((uri, index) => ({ at: new Date(index), uri })),
+    );
+    const { events } = await requests.read({
+      sort: { direction: "asc" },
+      limit: 9,
+    });
+    assert.deepEqual(
+      events.map(({ uri }) => uri),
+      ["cut \ufffd", "\ufffd cut", "a\ufffdb\ufffdc", "\ufffd\ufffd", "🦌"],
+    );
+    const filter = [{ field: "uri", op: "in", value: uris }] as const;
+    assert.equal(await requests.count({ filter }), uris.length);
+  });
+
+  it("refuses half an emoji in an id, where two ids would become one", async () => {
+    const at = new Date(0);
+    for (const half of ["\ud83e", "\udd8c"]) {
+      const workspace = GetEventStream(Request, half);
+      await assert.rejects(newLog().append([{ _id: half, at }]), TypeError);
+      await assert.rejects(workspace.append([{ at }]), TypeError);
+      await assert.rejects(workspace.count(), TypeError);
+    }
+  });
 });
 
 describe("dates", () => {

@@ -117,9 +117,12 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 
 - **A retry must keep the date of the event.** Copies are found by workspace, date and `_id`, so an event sent again with another date is stored twice.
 - The first copy stored wins. An event that was rewritten, then copied again from another provider, stays rewritten.
-- `append` uses asynchronous inserts. It resolves when ClickHouse has written the batch, after up to 200 ms, and rejects when it has not. Do not make a user wait for it.
+- `append` uses asynchronous inserts. It resolves when ClickHouse has written its events, after up to 200 ms, and rejects when it has not. Do not make a user wait for it.
+- Append each event when it happens: a module does not need to batch its own. The appends made while two inserts of a stream are on their way go together in the next one, so under load an `append` can wait for a second flush. When ClickHouse refuses the events of one call, that call alone rejects.
+- When the project stops, the module stores the appends it accepted before it closes. AntelopeJS gives the whole stop 10 seconds, so an `append` that has not resolved by then, because ClickHouse is slow or down, may be lost.
 - `purge` and `rewrite` are ClickHouse mutations. They resolve when reads return the new state. Each one rewrites the parts that hold a match, so prefer one call on many events to many calls on one.
 - Dates must fall between 1900 and 2299. An event with another date is refused.
+- Half an emoji, left where a text was cut, is stored as `U+FFFD`. An `_id` or a workspace id that holds one is refused.
 
 ### Retention
 

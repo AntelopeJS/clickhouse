@@ -8,14 +8,17 @@ import { Statement } from "../../statement";
 export class Server {
   private constructor(private readonly connection: Connection) {}
 
-  static async connect(): Promise<Server> {
-    const options: Options = {
+  static options(): Options {
+    return {
       url: process.env.CLICKHOUSE_TEST_URL,
       username: process.env.CLICKHOUSE_TEST_USERNAME,
       password: process.env.CLICKHOUSE_TEST_PASSWORD,
       database: process.env.CLICKHOUSE_TEST_DATABASE,
     };
-    return new Server(await Connection.open(options));
+  }
+
+  static async connect(): Promise<Server> {
+    return new Server(await Connection.open(Server.options()));
   }
 
   async rows(query: string): Promise<Row[]> {
@@ -33,6 +36,19 @@ export class Server {
   async storedRows(stream: string): Promise<number> {
     const [[count]] = await this.rows(
       `SELECT count() FROM ${this.table(stream)}`,
+    );
+    return Number(count);
+  }
+
+  /** How many inserts into a table succeeded. */
+  async inserts(stream: string): Promise<number> {
+    const statement = new Statement();
+    const text = statement.bind("String", `%${stream}%`);
+    await this.run("SYSTEM FLUSH LOGS");
+    const [[count]] = await this.connection.rows(
+      `SELECT count() FROM system.query_log
+      WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND query LIKE ${text}`,
+      statement,
     );
     return Number(count);
   }

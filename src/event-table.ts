@@ -17,6 +17,7 @@ import {
   columnNameOf,
   columnOf,
   ID_COLUMN,
+  identityOf,
   isJsonObject,
   jsonOf,
   operandOf,
@@ -34,6 +35,7 @@ import {
   sourceAt,
 } from "./conditions";
 import type { Connection, Row } from "./connection";
+import { InsertQueue } from "./insert-queue";
 import { pickedFrom } from "./picked";
 import { type Bindable, Statement } from "./statement";
 
@@ -57,6 +59,7 @@ const asDate = (cell: Cell) => (cell === null ? null : new Date(Number(cell)));
  */
 export class EventTable {
   readonly #connection: Connection;
+  readonly #inserts: InsertQueue;
   readonly #name: string;
   readonly #timeField: string;
   readonly #types: FieldTypes;
@@ -65,6 +68,7 @@ export class EventTable {
 
   constructor(connection: Connection, schema: EventStreamSchema) {
     this.#connection = connection;
+    this.#inserts = new InsertQueue(connection, schema.name);
     this.#name = schema.name;
     this.#timeField = schema.timeField;
     this.#types = new Map([
@@ -81,17 +85,18 @@ export class EventTable {
     { tenantId = "" }: EventPartition,
     events: readonly StoredEvent[],
   ): Promise<void> {
-    const rows = events.map((event) => {
-      const cells = Object.entries(event).map(([field, value]) => {
+    const rows = events.map(({ _id, ...fields }) => {
+      const cells = Object.entries(fields).map(([field, value]) => {
         const stored = storedOf(this.#typeOf(field), value);
         return [columnNameOf(field), stored] as const;
       });
       return Object.fromEntries<Bindable>([
-        [TENANT_COLUMN, tenantId],
+        [TENANT_COLUMN, identityOf(tenantId)],
+        [ID_COLUMN, identityOf(_id)],
         ...cells,
       ]);
     });
-    await this.#connection.insert(this.#name, rows);
+    await this.#inserts.insert(rows);
   }
 
   async read(
@@ -345,7 +350,7 @@ export class EventTable {
     { tenantId = "", from, to }: EventSelection,
   ): string {
     return allOf([
-      `${TENANT_COLUMN} = ${statement.bind("String", tenantId)}`,
+      `${TENANT_COLUMN} = ${statement.bind("String", identityOf(tenantId))}`,
       ...(from ? [`${this.#time} >= ${this.#date(statement, from)}`] : []),
       ...(to ? [`${this.#time} < ${this.#date(statement, to)}`] : []),
     ]);
