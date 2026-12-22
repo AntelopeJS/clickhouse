@@ -9,6 +9,7 @@ import {
   WorkspaceEvent,
 } from "@antelopejs/interface-event-store";
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { at, newStreamName, newWorkspace, Server } from "./helpers/server";
 
@@ -34,6 +35,7 @@ const BOB = {
   member: "bob@example.com",
   actor: { name: "Bob" },
 };
+const HELD_BACK_MS = 1000;
 const isAda = [{ field: "actor.name", op: "eq", value: "Ada" }] as const;
 
 describe("erasing events that have copies", () => {
@@ -118,6 +120,31 @@ describe("erasing events that have copies", () => {
     assert.deepEqual(await everyEvent(), [BOB, erased]);
     assert.equal(await mentionsOfAda(), 0);
   });
+
+  for (const [change, run, erased] of [
+    ["purge", () => accesses.purge({ filter: isAda }), [BOB]],
+    [
+      "rewrite",
+      () => accesses.rewrite({ filter: isAda, set: { actor: null } }),
+      [BOB, { _id: ADA._id, at: ADA.at, member: ADA.member }],
+    ],
+  ] as const) {
+    it(`resolves a ${change} once ClickHouse applied it, not before`, async () => {
+      await server.run(`SYSTEM STOP MERGES ${server.table(name)}`);
+      let isResolved = false;
+      const changed = run().then(() => {
+        isResolved = true;
+      });
+
+      await sleep(HELD_BACK_MS);
+      assert.equal(isResolved, false);
+      assert.deepEqual(await everyEvent(), [BOB, ADA]);
+
+      await server.run(`SYSTEM START MERGES ${server.table(name)}`);
+      await changed;
+      assert.deepEqual(await everyEvent(), erased);
+    });
+  }
 
   it("brings an event back when it is appended after its purge", async () => {
     await accesses.purge({ filter: isAda });
