@@ -155,19 +155,19 @@ A stream with a rollup has no time to live, whatever its retention: ClickHouse w
 
 ### Rollups
 
-**A read of a rollup counts the stored events again.** So its figures are right at once, after a copy, a purge or a rewrite too, and appending costs nothing more. In exchange, a read costs what `aggregate` costs over the same events, and grows with their number. On 1,000,000 events over 30 days and 200 routes, with 4 cores:
+**A read of a rollup counts the stored events again.** So its figures are right at once, after a copy, a purge or a rewrite too, and appending costs nothing more. In exchange, a read goes through the same events as `aggregate`, and its time grows with their number and with the figures. On 1,000,000 events over 30 days and 200 routes, with 4 cores:
 
 | Read of 30 days                        | Events stored | Events gone |
 | -------------------------------------- | ------------- | ----------- |
-| Rollup of 26 figures, one row by route | 120 ms        | 47 ms       |
-| Rollup of 26 figures, one row by day   | 121 ms        | 46 ms       |
-| `aggregate` of 5 figures, by route     | 76 ms         |             |
+| Rollup of 26 figures, one row by route | 125 ms        | 50 ms       |
+| Rollup of 26 figures, one row by day   | 125 ms        | 45 ms       |
+| `aggregate` of 5 figures, by route     | 80 ms         |             |
 
 Keep the events no longer than you need them, and ask for the range you show.
 
 What to know before you declare one:
 
-- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation a day for each workspace that has expired events, about 0.2 seconds on a table of 1,000,000 events.
+- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation for each workspace that has expired events, about 0.2 seconds on a table of 1,000,000 events. Daily rollups make it once a day, hourly ones at every pass.
 - Several instances can apply retention at once, and one can stop half way. The figures stay right, and the next pass goes on.
 - **Run a `rewrite` or a `purge` that erases a person again** when another instance of the project was applying retention meanwhile. It can miss the rows being stored. Within one instance, they wait for each other.
 
