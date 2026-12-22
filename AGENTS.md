@@ -6,11 +6,13 @@ The ClickHouse implementation of `@antelopejs/interface-event-store`, published 
 
 - `src/index.ts` holds the module lifecycle, `src/connection.ts` the database and the wait for mutations, `src/provider.ts` the registry of declared streams.
 - `src/convergence.ts` creates and extends the table of a stream, its time to live included. `src/event-table.ts` holds every read and write of one table, `src/conditions.ts` and `src/columns.ts` the SQL of filters and values.
+- `src/stored-stream.ts` joins the events of a stream and its rollups: purges, rewrites and expiry reach both. `src/rollup-table.ts` counts the rows of a rollup and keeps those whose events are gone, `src/figures.ts` holds the SQL of a figure.
 - `src/test/*.test.ts` run through `ajs module test` against a real ClickHouse, with the conformance suite of the interface.
 
 ## Rules
 
 - Copies of an event wait in the table until ClickHouse merges them. Every read uses `FINAL`, and every purge or rewrite reaches all the copies of what it matches. Test with merges stopped, and again after `OPTIMIZE TABLE ... FINAL`.
+- A kept row must exist before its events go. No table of a stream with a rollup has a time to live, and a delete names the events that kept rows cover.
 - Bind every value with `Statement.bind`. Only names and the table comment reach SQL as text, through `identifier` and `literal`.
 - ClickHouse versions differ without an error. Run the suite on each version that `.github/workflows/ci.yml` tests before you change SQL.
 

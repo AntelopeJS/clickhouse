@@ -113,6 +113,27 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 - The `indexes` of a stream create nothing here. The sort key finds the events of a workspace and a date range, and ClickHouse scans those for the other filters.
 - **In your own SQL, read the table with `FINAL`.** An event sent twice sits there twice until ClickHouse merges its copies.
 
+A [rollup](https://interfaces.antelopejs.com/docs/event-store/events#keep-figures-longer-than-the-events) adds one table, named after the stream and the rollup. It holds only the rows whose events are gone. This is the one of a `page_days` rollup:
+
+```sql
+CREATE TABLE `page_views.page_days` (
+  _tenantId String,
+  start DateTime64(3, 'UTC'), -- of the hour or the day
+  _id String,
+  path Nullable(String),
+  views Nullable(Float64),
+  averageMs Nullable(String), -- {"sum":1200,"count":8}
+  _version UInt64 DEFAULT bitNot(toUInt64(toUnixTimestamp64Nano(now64(9)))),
+  INDEX _id_lookup _id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(_version)
+PARTITION BY toYYYYMM(start)
+ORDER BY (_tenantId, start, _id)
+```
+
+- **In your own SQL, add up the rows of one bucket.** After a `rewrite`, several can share a bucket and groups.
+- The table stays when you stop declaring the rollup, and so do its rows.
+
 ## How it behaves
 
 - **A retry must keep the date of the event.** Copies are found by workspace, date and `_id`, so an event sent again with another date is stored twice.
@@ -129,6 +150,26 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 A fixed retention becomes the time to live of the table, and ClickHouse deletes expired events in its merges. The module also applies every retention one minute after the project starts, then every 12 hours. That covers the retentions read from Settings or per workspace, and what no merge has reached yet.
 
 When a project makes a retention longer, or changes it to `"forever"`, the time to live changes at the next start, before any call on the stream. Events that the old one had condemned but not yet deleted are kept.
+
+A stream with a rollup has no time to live, whatever its retention: ClickHouse would delete the events without keeping their figures. It loses the one it has at the first start that declares the rollup, before any call on the stream.
+
+### Rollups
+
+**A read of a rollup counts the stored events again.** So its figures are right at once, after a copy, a purge or a rewrite too, and appending costs nothing more. In exchange, a read costs what `aggregate` costs over the same events, and grows with their number. On 1,000,000 events over 30 days and 200 routes, with 4 cores:
+
+| Read of 30 days                        | Events stored | Events gone |
+| -------------------------------------- | ------------- | ----------- |
+| Rollup of 26 figures, one row by route | 120 ms        | 47 ms       |
+| Rollup of 26 figures, one row by day   | 121 ms        | 46 ms       |
+| `aggregate` of 5 figures, by route     | 76 ms         |             |
+
+Keep the events no longer than you need them, and ask for the range you show.
+
+What to know before you declare one:
+
+- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation a day for each workspace that has expired events, about 0.2 seconds on a table of 1,000,000 events.
+- Several instances can apply retention at once, and one can stop half way. The figures stay right, and the next pass goes on.
+- **Run a `rewrite` or a `purge` that erases a person again** when another instance of the project was applying retention meanwhile. It can miss the rows being stored. Within one instance, they wait for each other.
 
 ### Erasing a person
 
