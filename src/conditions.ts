@@ -16,9 +16,7 @@ import type { Statement } from "./statement";
 /** The type of each declared field, and of `_id`. */
 export type FieldTypes = ReadonlyMap<string, EventFieldType>;
 
-/** Where a condition, a group or a figure finds its value. */
 export interface Source {
-  /** True when nothing is stored. */
   isEmpty: string;
   /** The value, or `NULL` when it is empty or of another type. */
   as(type: ScalarType): string;

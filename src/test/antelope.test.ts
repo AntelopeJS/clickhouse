@@ -28,7 +28,10 @@ export default defineConfig({
         password: container.getPassword(),
         database: "event_store_test",
       };
-      process.env.CLICKHOUSE_TEST_CONFIG = JSON.stringify(config);
+      process.env.CLICKHOUSE_TEST_URL = config.url;
+      process.env.CLICKHOUSE_TEST_USERNAME = config.username;
+      process.env.CLICKHOUSE_TEST_PASSWORD = config.password;
+      process.env.CLICKHOUSE_TEST_DATABASE = config.database;
       return { modules: { local: { config } } };
     },
     async cleanup() {

@@ -19,7 +19,6 @@ interface DeclaredStream {
   table: () => Promise<EventTable>;
 }
 
-/** The event store on one ClickHouse database. */
 export function createProvider(connection: Connection): EventStoreProvider {
   const streams = new Map<string, DeclaredStream>();
   let lastTurn: Promise<unknown> = Promise.resolve();

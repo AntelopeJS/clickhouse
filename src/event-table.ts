@@ -37,8 +37,7 @@ import type { Connection, Row } from "./connection";
 import { pickedFrom } from "./picked";
 import { type Bindable, Statement } from "./statement";
 
-/** How much further a page looks when copies of events took their place. */
-const FURTHER = 4;
+const DEPTH_GROWTH = 4;
 
 type Cell = Row[number];
 
@@ -102,7 +101,7 @@ export class EventTable {
     if (page.sort.field !== this.#timeField) {
       return this.#page(selection, page);
     }
-    for (let depth = page.offset + page.limit; ; depth *= FURTHER) {
+    for (let depth = page.offset + page.limit; ; depth *= DEPTH_GROWTH) {
       const reach = await this.#reach(selection, page, depth);
       if (!reach.within) return [];
       const events = await this.#page(reach.within, page);

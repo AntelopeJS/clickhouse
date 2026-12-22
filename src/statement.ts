@@ -20,7 +20,6 @@ function escaped(text: string, quote: string): string {
   return quote + inside + quote;
 }
 
-/** A name in SQL, whatever characters it holds. */
 export function identifier(name: string): string {
   return escaped(name, "`");
 }

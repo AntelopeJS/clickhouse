@@ -23,7 +23,6 @@ type Cell = string | number | boolean | null;
 /** A row as `JSONCompactEachRow` gives it: the selected values in order. */
 export type Row = Cell[];
 
-/** The database of the module, and how statements reach it. */
 export class Connection {
   readonly #client: ClickHouseClient;
   readonly #database: string;
@@ -33,10 +32,7 @@ export class Connection {
     this.#database = database;
   }
 
-  /**
-   * Connects, and creates the database when it is missing. Refuses a user who
-   * could not follow a purge or a rewrite in `system.mutations`.
-   */
+  /** Connects, and creates the database when it is missing. */
   static async open({
     url = DEFAULT_URL,
     username,
@@ -59,7 +55,7 @@ export class Connection {
     const connection = new Connection(client, database);
     try {
       await connection.#createDatabase();
-      await connection.#unfinished("");
+      await connection.#requireSightOfMutations();
     } catch (failure) {
       await client.close();
       throw failure;
@@ -81,13 +77,16 @@ export class Connection {
     }
   }
 
-  /** The full name of a table in SQL. */
+  /** Fails for a user who could not see a purge or a rewrite end. */
+  async #requireSightOfMutations(): Promise<void> {
+    await this.rows("SELECT 1 FROM system.mutations LIMIT 0");
+  }
+
   table(name: string): string {
     return `${identifier(this.#database)}.${identifier(name)}`;
   }
 
-  /** The rows of a table in a `system` table, which names it by two columns. */
-  isTable(statement: Statement, name: string, column = "table"): string {
+  whereTable(statement: Statement, name: string, column = "table"): string {
     return `database = ${statement.bind("String", this.#database)} AND ${column} = ${statement.bind("String", name)}`;
   }
 
@@ -105,7 +104,6 @@ export class Connection {
     return await result.json<Row>();
   }
 
-  /** Runs a statement that returns nothing. */
   async run(
     query: string,
     statement?: Statement,
@@ -167,7 +165,7 @@ export class Connection {
   async #unfinished(name: string): Promise<{ id: string; failure: string }[]> {
     const statement = new Statement();
     const rows = await this.rows(
-      `SELECT mutation_id, latest_fail_reason FROM system.mutations WHERE ${this.isTable(statement, name)} AND NOT is_done`,
+      `SELECT mutation_id, latest_fail_reason FROM system.mutations WHERE ${this.whereTable(statement, name)} AND NOT is_done`,
       statement,
     );
     return rows.map(([id, failure]) => ({

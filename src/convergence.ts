@@ -59,7 +59,6 @@ function columnSql([field, { type }]: [string, EventFieldSchema]): string {
   return `${columnOf(field)} Nullable(${SQL_TYPES[type]})`;
 }
 
-/** The declared schema, as the comment of the table keeps it. */
 function commentOf({
   name,
   scope,
@@ -105,7 +104,7 @@ async function storedTableOf(
   const ttl = statement.bind("String", TTL_SECONDS);
   const [row] = await connection.rows(
     `SELECT comment, toUInt64OrZero(extract(engine_full, ${ttl}))
-    FROM system.tables WHERE ${connection.isTable(statement, name, "name")}`,
+    FROM system.tables WHERE ${connection.whereTable(statement, name, "name")}`,
     statement,
   );
   if (!row) return undefined;

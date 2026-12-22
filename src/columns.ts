@@ -15,12 +15,10 @@ export const TENANT_COLUMN = "_tenantId";
 export const ID_COLUMN = "_id";
 export const VERSION_COLUMN = "_version";
 
-/** The column that holds a field, or `_id`. */
 export function columnNameOf(field: string): string {
   return field.startsWith("_") && field !== ID_COLUMN ? `_${field}` : field;
 }
 
-/** The column of a field, or of `_id`, in SQL. */
 export function columnOf(field: string): string {
   return identifier(columnNameOf(field));
 }
@@ -67,12 +65,10 @@ function dateText(date: Date): string {
   return new Date(inRange).toISOString().replace("T", " ").replace("Z", "");
 }
 
-/** The parameter that compares a value with a column. */
 export function operandOf(value: EventScalar): string | number | boolean {
   return value instanceof Date ? dateText(value) : value;
 }
 
-/** An array or an object. */
 export function isJsonObject(
   value: EventValue,
 ): value is Extract<JsonValue, object> {
@@ -132,7 +128,6 @@ export function scalarOf(
   return type === "date" ? new Date(Number(cell)) : cell;
 }
 
-/** The value of a json column or path, from its text. */
 export function jsonOf(cell: string | number | boolean): JsonValue {
   // SAFETY: the text comes from JSON.stringify or from a JSON function of ClickHouse; JSON.parse types its value any.
   return JSON.parse(String(cell)) as JsonValue;
