@@ -50,7 +50,7 @@ The events already stored stay in the old provider. [Copy them](https://interfac
 
 ### Keep one module on another provider
 
-Pin that module with `importOverrides`. Here `dms-api` stays on the module loaded as `event-store-database`, and every other module uses ClickHouse:
+Pin that module with `importOverrides`, and pin every other module that stores events to `clickhouse`. Here `dms-api` stays on the module loaded as `event-store-database`, and `dms`, which it uses, stores its events in ClickHouse:
 
 ```typescript fragment [antelope.config.ts]
 {
@@ -63,9 +63,19 @@ Pin that module with `importOverrides`. Here `dms-api` stays on the module loade
         },
       ],
     },
+    dms: {
+      importOverrides: [
+        {
+          interface: "@antelopejs/interface-event-store",
+          source: "clickhouse",
+        },
+      ],
+    },
   },
 }
 ```
+
+A pin also applies to the modules that the pinned module uses through their interfaces. With the pin on `dms-api` alone, `dms` follows it to `event-store-database`. When another module uses `dms` too, the project stops at start with `Inconsistent interface bindings` instead. Run `ajs --verbose project dev` to see which modules it names.
 
 ## Configuration
 
