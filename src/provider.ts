@@ -17,6 +17,10 @@ interface DeclaredStream {
    * The stream once its tables match the declaration. A refused declaration
    * stays refused. After any other failure, such as a lost connection, the next
    * call tries again.
+   *
+   * A declaration replaced before its turn leaves the tables alone. A stream is
+   * declared without its rollups, then again with each of them, and the first
+   * declaration would give its events a time to live.
    */
   stored: () => Promise<StoredStream>;
 }
@@ -41,15 +45,26 @@ export function createProvider(connection: Connection): EventStore {
     definition: EventStreamDefinition,
   ): DeclaredStream["stored"] {
     let stored: Promise<StoredStream> | undefined;
-    return () => {
-      stored ??= inTurn(() => StoredStream.open(connection, definition)).catch(
-        (failure: unknown) => {
-          if (!IsIncompatibleStreamError(failure)) stored = undefined;
-          throw failure;
-        },
+    const converged = async () => {
+      const opened = await inTurn(async () =>
+        isReplaced(definition)
+          ? undefined
+          : StoredStream.open(connection, definition),
       );
+      return opened ?? storedStream(definition.name);
+    };
+    return () => {
+      stored ??= converged().catch((failure: unknown) => {
+        if (!IsIncompatibleStreamError(failure)) stored = undefined;
+        throw failure;
+      });
       return stored;
     };
+  }
+
+  function isReplaced(definition: EventStreamDefinition): boolean {
+    const latest = streams.get(definition.name)?.definition;
+    return latest !== undefined && latest !== definition;
   }
 
   async function store(
@@ -66,6 +81,7 @@ export function createProvider(connection: Connection): EventStore {
         const stored = convergedStream(definition);
         streams.set(name, { definition, stored });
         stored().catch((failure: unknown) => {
+          if (isReplaced(definition)) return;
           Logger.Error(`Event stream ${name} is refused:`, failure);
         });
       },
