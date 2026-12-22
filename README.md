@@ -84,6 +84,7 @@ A user other than `default` needs these grants. Leave `CREATE DATABASE` out when
 GRANT CREATE DATABASE, CREATE TABLE, SELECT, INSERT, ALTER UPDATE, ALTER DELETE,
   ALTER ADD COLUMN, ALTER MODIFY COMMENT, ALTER TTL ON antelopejs.* TO my_user;
 GRANT SELECT ON system.mutations TO my_user;
+GRANT SELECT ON system.processes TO my_user; -- for streams with a rollup
 ```
 
 ## What it stores
@@ -113,6 +114,29 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 - The `indexes` of a stream create nothing here. The sort key finds the events of a workspace and a date range, and ClickHouse scans those for the other filters.
 - **In your own SQL, read the table with `FINAL`.** An event sent twice sits there twice until ClickHouse merges its copies.
 
+A [rollup](https://interfaces.antelopejs.com/docs/event-store/events#keep-figures-longer-than-the-events) adds one table, named after the stream and the rollup. It holds only the rows whose events are gone. This is the one of a `page_days` rollup:
+
+```sql
+CREATE TABLE `page_views.page_days` (
+  _tenantId String,
+  start DateTime64(3, 'UTC'), -- of the hour or the day
+  _id String,
+  path Nullable(String),
+  views Nullable(Float64),
+  averageMs Nullable(String), -- {"sum":1200,"count":8}
+  _version UInt64 DEFAULT bitNot(toUInt64(toUnixTimestamp64Nano(now64(9)))),
+  INDEX _id_lookup _id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(_version)
+PARTITION BY toYYYYMM(start)
+ORDER BY (_tenantId, start, _id)
+```
+
+- **In your own SQL, add up the rows of one bucket.** After a `rewrite`, several can share a bucket and groups.
+- The table stays when you stop declaring the rollup, and so do its rows.
+
+A stream with a rollup also has a `page_views._turns` table, where the instances of the project take turns. A purge or a rewrite is written down there while it runs, with its filter, and deleted once it is done.
+
 ## How it behaves
 
 - **A retry must keep the date of the event.** Copies are found by workspace, date and `_id`, so an event sent again with another date is stored twice.
@@ -129,6 +153,28 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 A fixed retention becomes the time to live of the table, and ClickHouse deletes expired events in its merges. The module also applies every retention one minute after the project starts, then every 12 hours. That covers the retentions read from Settings or per workspace, and what no merge has reached yet.
 
 When a project makes a retention longer, or changes it to `"forever"`, the time to live changes at the next start, before any call on the stream. Events that the old one had condemned but not yet deleted are kept.
+
+A stream with a rollup has no time to live, whatever its retention: ClickHouse would delete the events without keeping their figures. It loses the one it has at the first start that declares the rollup, before any call on the stream.
+
+### Rollups
+
+**A read of a rollup counts the stored events again.** So its figures are right at once, after a copy, a purge or a rewrite too, and appending costs nothing more. In exchange, a read goes through the same events as `aggregate`, and its time grows with their number and with the figures. On 1,000,000 events over 30 days and 200 routes, with 4 cores:
+
+| Read of 30 days                        | Events stored | Events gone |
+| -------------------------------------- | ------------- | ----------- |
+| Rollup of 26 figures, one row by route | 130 ms        | 50 ms       |
+| Rollup of 26 figures, one row by day   | 130 ms        | 45 ms       |
+| `aggregate` of 5 figures, by route     | 80 ms         |             |
+
+Keep the events no longer than you need them, and ask for the range you show.
+
+What to know before you declare one:
+
+- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation for each workspace that has expired events, about 0.35 seconds on a table of 1,000,000 events. Daily rollups make it once a day, hourly ones at every pass.
+- **Expiries, purges and rewrites take turns in each workspace**, whichever instance makes them. So an erasure that resolved leaves no old name in the figures, and nothing counts twice. Each one waits for the one before. A `rewrite` of one event takes about 0.15 seconds, against 0.06 without a rollup. An `append` takes no turn, and costs the same as without a rollup.
+- **An instance can die half way.** The next change of that workspace finishes what it left, or else the next retention pass, one minute after the project starts again. A change made within 20 seconds of the death waits until they are over, since the instance could still be running.
+- During a deploy, an instance of the old version also reaches the rollups that the new version declares.
+- All the instances must use the same ClickHouse server.
 
 ### Erasing a person
 

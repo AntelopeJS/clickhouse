@@ -19,7 +19,7 @@ export async function construct(options?: Options): Promise<void> {
 }
 
 export function start(): void {
-  stopRetention = applyRetentionDaily();
+  stopRetention = applyRetentionDaily(async () => store?.finishLeft());
 }
 
 export function stop(): void {

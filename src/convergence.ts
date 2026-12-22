@@ -15,6 +15,7 @@ import {
   VERSION_COLUMN,
 } from "./columns";
 import type { Connection } from "./connection";
+import { OwnText } from "./own-text";
 import { literal, Statement } from "./statement";
 
 const SECONDS_PER_DAY = 86_400;
@@ -24,22 +25,30 @@ const SECONDS_PER_DAY = 86_400;
  * down keeps the first copy stored: an event that was rewritten, then sent
  * again as it was, stays rewritten.
  */
-const FIRST_STORED_WINS = "bitNot(toUInt64(toUnixTimestamp64Nano(now64(9))))";
+export const FIRST_STORED_WINS =
+  "bitNot(toUInt64(toUnixTimestamp64Nano(now64(9))))";
 
 interface StoredTable {
   schema: EventStreamSchema;
   ttlSeconds: number;
 }
 
-function isFixed(
-  retention: EventStreamDefinition["retention"],
-): retention is EventRetention {
+type Retention = EventStreamDefinition["retention"];
+
+function isFixed(retention: Retention): retention is EventRetention {
   return typeof retention !== "function";
 }
 
-/** The time to live of a fixed retention, 0 for one that has to be read. */
-function ttlSecondsOf({ retention }: EventStreamDefinition): number {
-  if (!isFixed(retention) || retention === "forever") return 0;
+/**
+ * The time to live of a fixed retention, 0 for one that has to be read. A
+ * stream that has or had a rollup takes none: ClickHouse would delete events
+ * without storing the figures they leave.
+ */
+function ttlSecondsOf(
+  { rollups }: EventStreamSchema,
+  retention: Retention,
+): number {
+  if (rollups || !isFixed(retention) || retention === "forever") return 0;
   const seconds = Math.ceil(retention.days * SECONDS_PER_DAY);
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
 }
@@ -59,22 +68,25 @@ function columnSql([field, { type }]: [string, EventFieldSchema]): string {
   return `${columnOf(field)} Nullable(${SQL_TYPES[type]})`;
 }
 
+const COMMENTS = new OwnText<EventStreamSchema>("json");
+
 function commentOf({
   name,
   scope,
   timeField,
   fields,
+  rollups,
 }: EventStreamSchema): string {
-  return JSON.stringify({ name, scope, timeField, fields });
+  return COMMENTS.write({ name, scope, timeField, fields, rollups });
 }
 
 async function create(
   connection: Connection,
-  definition: EventStreamDefinition,
+  schema: EventStreamSchema,
+  seconds: number,
 ): Promise<void> {
-  const { name, timeField, fields } = definition;
+  const { name, timeField, fields } = schema;
   const time = columnOf(timeField);
-  const seconds = ttlSecondsOf(definition);
   const others = Object.entries(fields).filter(
     ([field]) => field !== timeField,
   );
@@ -91,12 +103,12 @@ async function create(
     ENGINE = ReplacingMergeTree(${VERSION_COLUMN})
     PARTITION BY toYYYYMM(${time})
     ORDER BY (${TENANT_COLUMN}, ${time}, ${ID_COLUMN})
-    ${seconds > 0 ? ttlOf(definition, seconds) : ""}
-    COMMENT ${literal(commentOf(definition))}`,
+    ${seconds > 0 ? ttlOf(schema, seconds) : ""}
+    COMMENT ${literal(commentOf(schema))}`,
   );
 }
 
-async function storedTableOf(
+export async function storedTableOf(
   connection: Connection,
   name: string,
 ): Promise<StoredTable | undefined> {
@@ -114,42 +126,47 @@ async function storedTableOf(
       `ClickHouse already has a table ${name} that is not an event stream`,
     );
   }
-  // SAFETY: a comment that starts like this one was written by commentOf; JSON.parse types its value any.
-  const schema = JSON.parse(comment) as EventStreamSchema;
-  return { schema, ttlSeconds: Number(row[1]) };
+  return { schema: COMMENTS.read(comment), ttlSeconds: Number(row[1]) };
 }
 
-/** Creates the table of a stream, or brings it to what is declared now. */
+/**
+ * Creates the table of a schema, or brings it to what is declared now.
+ *
+ * @returns The schema stored, with the rollups no longer declared
+ */
 export async function converge(
   connection: Connection,
-  definition: EventStreamDefinition,
-): Promise<void> {
-  const { name, fields } = definition;
+  declared: EventStreamSchema,
+  retention: Retention,
+): Promise<EventStreamSchema> {
+  const { name } = declared;
   let stored = await storedTableOf(connection, name);
   if (!stored) {
-    await create(connection, definition);
+    const first = CheckStreamEvolution(undefined, declared);
+    await create(connection, first, ttlSecondsOf(first, retention));
     stored = await storedTableOf(connection, name);
   }
   if (!stored) throw new Error(`ClickHouse did not create table ${name}`);
-  const { schema, ttlSeconds } = stored;
-  CheckStreamEvolution(schema, definition);
+  const { schema: before, ttlSeconds } = stored;
+  const schema = CheckStreamEvolution(before, declared);
   const alter = (commands: string, settings?: ClickHouseSettings) =>
     connection.run(
       `ALTER TABLE ${connection.table(name)} ${commands}`,
       undefined,
       settings,
     );
-  const comment = commentOf(definition);
-  if (comment !== commentOf(schema)) {
-    const added = Object.entries(fields)
-      .filter(([field]) => !Object.hasOwn(schema.fields, field))
+  const comment = commentOf(schema);
+  if (comment !== commentOf(before)) {
+    const added = Object.entries(schema.fields)
+      .filter(([field]) => !Object.hasOwn(before.fields, field))
       .map((field) => `ADD COLUMN IF NOT EXISTS ${columnSql(field)}`);
     await alter([...added, `MODIFY COMMENT ${literal(comment)}`].join(", "));
   }
-  const seconds = ttlSecondsOf(definition);
-  if (seconds === ttlSeconds) return;
+  const seconds = ttlSecondsOf(schema, retention);
+  if (seconds === ttlSeconds) return schema;
   if (seconds === 0) await alter("REMOVE TTL");
   else {
-    await alter(`MODIFY ${ttlOf(definition, seconds)}`, { alter_sync: "0" });
+    await alter(`MODIFY ${ttlOf(schema, seconds)}`, { alter_sync: "0" });
   }
+  return schema;
 }

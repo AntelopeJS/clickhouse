@@ -1,9 +1,12 @@
 import {
   type ClickHouseClient,
+  ClickHouseError,
   ClickHouseLogLevel,
   type ClickHouseSettings,
   createClient,
 } from "@clickhouse/client";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DEFAULT_DATABASE, DEFAULT_URL, type Options } from "./config";
@@ -15,6 +18,10 @@ import { type Bindable, identifier, Statement } from "./statement";
  * streams would keep every read waiting.
  */
 const MAX_CONNECTIONS = 100;
+
+export const ANY_PARTITIONS: ClickHouseSettings = {
+  max_partitions_per_insert_block: "0",
+};
 
 const FIRST_POLL_MS = 10;
 const SLOWEST_POLL_MS = 1000;
@@ -52,6 +59,7 @@ export class Connection {
       log: { level: ClickHouseLogLevel.OFF },
       clickhouse_settings: {
         do_not_merge_across_partitions_select_final: 1,
+        join_use_nulls: 0,
         output_format_json_quote_64bit_integers: 0,
       },
     });
@@ -95,11 +103,12 @@ export class Connection {
 
   async rows(
     query: string,
-    { params }: Statement = new Statement(),
+    { params, queryId }: Statement = new Statement(),
     settings: ClickHouseSettings = {},
   ): Promise<Row[]> {
     const result = await this.#client.query({
       query,
+      query_id: queryId,
       query_params: params,
       format: "JSONCompactEachRow",
       clickhouse_settings: settings,
@@ -133,9 +142,31 @@ export class Connection {
         async_insert: flush === "shared" ? 1 : 0,
         wait_for_async_insert: 1,
         input_format_skip_unknown_fields: 0,
-        max_partitions_per_insert_block: "0",
+        ...ANY_PARTITIONS,
       },
     });
+  }
+
+  /**
+   * Runs an `INSERT ... SELECT` that finds these rows in the `input` table
+   * function.
+   */
+  async insertThrough(
+    query: string,
+    { params, queryId }: Statement,
+    rows: readonly NewRow[],
+  ): Promise<void> {
+    const { stream } = await this.#client.exec({
+      query: `${query} FORMAT JSONEachRow`,
+      query_id: queryId,
+      query_params: params,
+      values: Readable.from(rows.map((row) => `${JSON.stringify(row)}\n`)),
+      clickhouse_settings: {
+        input_format_skip_unknown_fields: 0,
+        ...ANY_PARTITIONS,
+      },
+    });
+    await finished(stream.resume());
   }
 
   /**
@@ -154,15 +185,24 @@ export class Connection {
    * Runs an `ALTER TABLE ... UPDATE` or `DELETE` and resolves once every part
    * holds its result. The wait is a poll: `mutations_sync` would hold one
    * request, which the driver gives up after `request_timeout`.
+   *
+   * @param onSent Called unless ClickHouse refused the mutation
    */
   async mutate(
     name: string,
     command: string,
     statement: Statement,
+    onSent?: () => void,
   ): Promise<void> {
-    await this.run(`ALTER TABLE ${this.table(name)} ${command}`, statement, {
-      mutations_sync: "0",
-    });
+    try {
+      await this.run(`ALTER TABLE ${this.table(name)} ${command}`, statement, {
+        mutations_sync: "0",
+      });
+    } catch (failure) {
+      if (!(failure instanceof ClickHouseError)) onSent?.();
+      throw failure;
+    }
+    onSent?.();
     let pending = await this.#unfinished(name);
     const awaited = new Set(pending.map(({ id }) => id));
     for (
