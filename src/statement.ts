@@ -4,6 +4,8 @@ export type Bindable = string | number | boolean | null | readonly Bindable[];
 /** The parameters of one SQL statement, bound on the server, never in the text. */
 export class Statement {
   readonly params: Record<string, Bindable> = {};
+  /** What `system.processes` lists the statement under while it runs. */
+  queryId?: string;
   #count = 0;
 
   /** Binds a value and returns what stands for it in the SQL. */

@@ -36,6 +36,7 @@ import type { Connection } from "./connection";
 import { InsertQueue } from "./insert-queue";
 import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
 import { pickedFrom } from "./picked";
+import type { Turn } from "./shared-turns";
 import { type Bindable, Statement } from "./statement";
 
 const DEPTH_GROWTH = 4;
@@ -254,26 +255,33 @@ export class EventTable {
     return scalarOutput(as, "number", sql);
   }
 
-  async purge(selection: EventSelection): Promise<void> {
-    await this.#change(selection, this.#filterOf(selection), () => "DELETE");
+  async purge(selection: EventSelection, turn?: Turn): Promise<void> {
+    const filter = this.#filterOf(selection);
+    await this.#change(selection, filter, () => "DELETE", turn);
   }
 
-  async purgeWhere(range: DateRange, filter: RowFilter): Promise<void> {
-    await this.#change(range, filter, () => "DELETE");
+  async purgeWhere(
+    range: DateRange,
+    filter: RowFilter,
+    turn: Turn,
+  ): Promise<void> {
+    await this.#change(range, filter, () => "DELETE", turn);
   }
 
   async rewrite(
     selection: EventSelection,
     set: Readonly<Record<string, EventValue>>,
+    turn?: Turn,
   ): Promise<void> {
-    await this.#change(selection, this.#filterOf(selection), (statement) => {
+    const commandOf = (statement: Statement) => {
       const assignments = Object.entries(set).map(([field, value]) => {
         const type = this.typeAt(field);
         const stored = storedOf(type, value);
         return `${columnOf(field)} = ${statement.bind(`Nullable(${SQL_TYPES[type]})`, stored)}`;
       });
       return `UPDATE ${assignments.join(", ")}`;
-    });
+    };
+    await this.#change(selection, this.#filterOf(selection), commandOf, turn);
   }
 
   /**
@@ -284,6 +292,7 @@ export class EventTable {
     range: DateRange,
     filter: RowFilter | undefined,
     commandOf: (statement: Statement) => string,
+    turn: Turn | undefined,
   ): Promise<void> {
     const probe = new Statement();
     const [found] = await this.#connection.rows(
@@ -300,10 +309,18 @@ export class EventTable {
         ? [`${ID_COLUMN} IN ${statement.bind("Array(String)", missed)}`]
         : []),
     ].join(" OR ");
+    const where = [
+      this.#whereKey(statement, range),
+      `(${matches})`,
+      ...(turn ? [turn.holds(statement)] : []),
+    ].join(" AND ");
     await this.#connection.mutate(
       this.#name,
-      `${command} WHERE ${this.#whereKey(statement, range)} AND (${matches})`,
+      `${command} WHERE ${where}`,
       statement,
+      () => {
+        if (turn) turn.isTouched = true;
+      },
     );
   }
 

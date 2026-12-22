@@ -33,7 +33,7 @@ import {
   type NewRow,
   type Row,
 } from "./connection";
-import { converge } from "./convergence";
+import { converge, FIRST_STORED_WINS } from "./convergence";
 import { type DateRange, EventTable } from "./event-table";
 import {
   countedFigure,
@@ -42,21 +42,13 @@ import {
   readFigure,
 } from "./figures";
 import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
+import type { Turn } from "./shared-turns";
 import { type Bindable, literal, Statement } from "./statement";
 
 const START = "start";
 const EPOCH = new Date(0);
 
-/**
- * Of the copies of a kept row, the highest version stays. The first instance to
- * keep a row wins: a later one may have counted while the first deleted the
- * events. `nowInBlock64` reads the clock after the events, so a count that saw
- * some of them gone is always the later one.
- */
-const FIRST_KEPT_WINS =
-  "bitNot(toUInt64(toUnixTimestamp64Nano(nowInBlock64(9))))";
-
-/** Above every version of {@link FIRST_KEPT_WINS}, and higher each time. */
+/** Above every version of {@link FIRST_STORED_WINS}, and higher each time. */
 const LAST_RESTORED_WINS =
   "bitOr(bitShiftLeft(toUInt64(15), 60), toUInt64(toUnixTimestamp64Micro(now64(6))))";
 
@@ -92,9 +84,8 @@ function isAverage(figure: Figure): figure is EventAverage {
  * an event dated at the start of its bucket.
  *
  * The `_id` of a kept row comes from the bucket and the groups it had when it
- * was stored, so two instances that keep one row store copies of it. A rewrite
- * changes the groups and leaves the `_id`, so rows that then share a bucket and
- * groups stay apart and add up.
+ * was stored. A rewrite changes the groups and leaves the `_id`, so rows that
+ * then share a bucket and groups stay apart and add up.
  */
 export class RollupTable {
   readonly #connection: Connection;
@@ -227,16 +218,20 @@ export class RollupTable {
    * Stores a kept row for each row that has none, from the bucket of `from` to
    * the one that starts at `to`, excluded.
    */
-  async keep({ from, ...expired }: DateRange & { from: Date }): Promise<void> {
+  async keep(
+    { from, ...expired }: DateRange & { from: Date },
+    turn: Turn,
+  ): Promise<void> {
     const { everyMs } = this.#rollup;
     const start = Math.floor(from.getTime() / everyMs) * everyMs;
     const range = { ...expired, from: new Date(start) };
     const statement = new Statement();
     const insert = this.#insertSql(statement, range, {
       rows: this.#countedIn(statement, range),
-      version: FIRST_KEPT_WINS,
-      where: "empty(_taken)",
+      version: FIRST_STORED_WINS,
+      where: `empty(_taken) AND ${turn.holds(statement)}`,
     });
+    turn.isTouched = true;
     await this.#connection.run(insert, statement, ANY_PARTITIONS);
   }
 
@@ -244,6 +239,7 @@ export class RollupTable {
   async write(
     { stream, tenantId }: EventPartition,
     rows: readonly KeptRollupRow[],
+    turn: Turn,
   ): Promise<void> {
     const statement = new Statement();
     const starts = rows
@@ -264,8 +260,9 @@ export class RollupTable {
     const insert = this.#insertSql(statement, range, {
       rows: `SELECT ${this.#merged()} FROM (${given}) GROUP BY ${columnsOf(this.#splits)}`,
       version: LAST_RESTORED_WINS,
-      where: "1",
+      where: turn.holds(statement),
     });
+    turn.isTouched = true;
     await this.#connection.insertThrough(
       insert,
       statement,

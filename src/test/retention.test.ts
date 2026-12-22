@@ -172,7 +172,7 @@ describe("the daily pass", () => {
       assert.deepEqual(counts, expected);
     };
 
-    const stop = applyRetentionDaily();
+    const stop = applyRetentionDaily(() => Promise.resolve());
     try {
       await reach([2, 2, 1]);
       days = 5;

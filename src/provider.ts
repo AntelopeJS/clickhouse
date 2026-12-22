@@ -28,6 +28,14 @@ interface DeclaredStream {
 export interface EventStore {
   provider: EventStoreProvider;
   appendsSettled: () => Promise<void>;
+  /** Finishes the purges, rewrites and expiries that dead instances left. */
+  finishLeft: () => Promise<void>;
+}
+
+async function finishLeftIn(streams: readonly DeclaredStream[]): Promise<void> {
+  await Promise.all(
+    streams.map(async ({ stored }) => (await stored()).finishLeft()),
+  );
 }
 
 export function createProvider(connection: Connection): EventStore {
@@ -151,5 +159,6 @@ export function createProvider(connection: Connection): EventStore {
     async appendsSettled() {
       while (appends.size > 0) await Promise.allSettled(appends);
     },
+    finishLeft: () => finishLeftIn([...streams.values()]),
   };
 }

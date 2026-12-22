@@ -15,6 +15,7 @@ import {
   VERSION_COLUMN,
 } from "./columns";
 import type { Connection } from "./connection";
+import { OwnText } from "./own-text";
 import { literal, Statement } from "./statement";
 
 const SECONDS_PER_DAY = 86_400;
@@ -24,7 +25,8 @@ const SECONDS_PER_DAY = 86_400;
  * down keeps the first copy stored: an event that was rewritten, then sent
  * again as it was, stays rewritten.
  */
-const FIRST_STORED_WINS = "bitNot(toUInt64(toUnixTimestamp64Nano(now64(9))))";
+export const FIRST_STORED_WINS =
+  "bitNot(toUInt64(toUnixTimestamp64Nano(now64(9))))";
 
 interface StoredTable {
   schema: EventStreamSchema;
@@ -66,6 +68,8 @@ function columnSql([field, { type }]: [string, EventFieldSchema]): string {
   return `${columnOf(field)} Nullable(${SQL_TYPES[type]})`;
 }
 
+const COMMENTS = new OwnText<EventStreamSchema>("json");
+
 function commentOf({
   name,
   scope,
@@ -73,7 +77,7 @@ function commentOf({
   fields,
   rollups,
 }: EventStreamSchema): string {
-  return JSON.stringify({ name, scope, timeField, fields, rollups });
+  return COMMENTS.write({ name, scope, timeField, fields, rollups });
 }
 
 async function create(
@@ -104,7 +108,7 @@ async function create(
   );
 }
 
-async function storedTableOf(
+export async function storedTableOf(
   connection: Connection,
   name: string,
 ): Promise<StoredTable | undefined> {
@@ -122,9 +126,7 @@ async function storedTableOf(
       `ClickHouse already has a table ${name} that is not an event stream`,
     );
   }
-  // SAFETY: a comment that starts like this one was written by commentOf; JSON.parse types its value any.
-  const schema = JSON.parse(comment) as EventStreamSchema;
-  return { schema, ttlSeconds: Number(row[1]) };
+  return { schema: COMMENTS.read(comment), ttlSeconds: Number(row[1]) };
 }
 
 /**

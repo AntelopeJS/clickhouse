@@ -11,17 +11,24 @@ const PASS_EVERY_MS = 12 * MS_PER_HOUR;
 /**
  * Applies the retention of every declared stream now and then, until stopped.
  *
+ * @param finishLeft Finishes the changes of dead instances, before each pass
  * @returns Stops it
  */
-export function applyRetentionDaily(): () => void {
+export function applyRetentionDaily(
+  finishLeft: () => Promise<void>,
+): () => void {
   let timer = setTimeout(pass, FIRST_PASS_MS).unref();
   let isStopped = false;
 
   async function pass(): Promise<void> {
-    try {
-      await ApplyEventRetention();
-    } catch (failure) {
-      if (!isStopped) Logger.Error("Retention was not applied whole:", failure);
+    for (const step of [finishLeft, ApplyEventRetention]) {
+      try {
+        await step();
+      } catch (failure) {
+        if (!isStopped) {
+          Logger.Error("Retention was not applied whole:", failure);
+        }
+      }
     }
     if (!isStopped) timer = setTimeout(pass, PASS_EVERY_MS).unref();
   }

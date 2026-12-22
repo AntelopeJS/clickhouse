@@ -84,6 +84,7 @@ A user other than `default` needs these grants. Leave `CREATE DATABASE` out when
 GRANT CREATE DATABASE, CREATE TABLE, SELECT, INSERT, ALTER UPDATE, ALTER DELETE,
   ALTER ADD COLUMN, ALTER MODIFY COMMENT, ALTER TTL ON antelopejs.* TO my_user;
 GRANT SELECT ON system.mutations TO my_user;
+GRANT SELECT ON system.processes TO my_user; -- for streams with a rollup
 ```
 
 ## What it stores
@@ -134,6 +135,8 @@ ORDER BY (_tenantId, start, _id)
 - **In your own SQL, add up the rows of one bucket.** After a `rewrite`, several can share a bucket and groups.
 - The table stays when you stop declaring the rollup, and so do its rows.
 
+A stream with a rollup also has a `page_views._turns` table, where the instances of the project take turns. A purge or a rewrite is written down there while it runs, with its filter, and deleted once it is done.
+
 ## How it behaves
 
 - **A retry must keep the date of the event.** Copies are found by workspace, date and `_id`, so an event sent again with another date is stored twice.
@@ -167,9 +170,11 @@ Keep the events no longer than you need them, and ask for the range you show.
 
 What to know before you declare one:
 
-- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation for each workspace that has expired events, about 0.2 seconds on a table of 1,000,000 events. Daily rollups make it once a day, hourly ones at every pass.
-- Several instances can apply retention at once, and one can stop half way. The figures stay right, and the next pass goes on.
-- **Run a `rewrite` or a `purge` that erases a person again** when another instance of the project was applying retention meanwhile. It can miss the rows being stored. Within one instance, they wait for each other.
+- **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation for each workspace that has expired events, about 0.35 seconds on a table of 1,000,000 events. Daily rollups make it once a day, hourly ones at every pass.
+- **Expiries, purges and rewrites take turns in each workspace**, whichever instance makes them. So an erasure that resolved leaves no old name in the figures, and nothing counts twice. Each one waits for the one before. A `rewrite` of one event takes about 0.15 seconds, against 0.06 without a rollup. An `append` takes no turn, and costs the same as without a rollup.
+- **An instance can die half way.** The next change of that workspace finishes what it left, or else the next retention pass, one minute after the project starts again. A change made within 20 seconds of the death waits until they are over, since the instance could still be running.
+- During a deploy, an instance of the old version also reaches the rollups that the new version declares.
+- All the instances must use the same ClickHouse server.
 
 ### Erasing a person
 

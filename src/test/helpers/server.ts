@@ -64,6 +64,22 @@ export class Server {
     await this.run(`OPTIMIZE TABLE ${this.table(stream)} FINAL`);
   }
 
+  /** Makes every instance that now changes a stream look dead. */
+  async ageTurns(stream: string): Promise<void> {
+    await this.run(
+      `ALTER TABLE ${this.table(`${stream}._turns`)}
+      UPDATE at = at - toIntervalMinute(1) WHERE 1 SETTINGS mutations_sync = 1`,
+    );
+  }
+
+  /** How many changes of a stream are written down, for another to finish. */
+  async changesWrittenDown(stream: string): Promise<number> {
+    const [[count]] = await this.rows(
+      `SELECT countIf(change != '') FROM ${this.table(`${stream}._turns`)}`,
+    );
+    return Number(count);
+  }
+
   async createStatement(stream: string): Promise<string> {
     const [[text]] = await this.rows(`SHOW CREATE TABLE ${this.table(stream)}`);
     return String(text);

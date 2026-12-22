@@ -2,6 +2,7 @@ import {
   EventField,
   type EventPartition,
   type EventRetention,
+  type EventStreamDefinition,
   type EventStoreProvider,
   Filterable,
   GetEventRollup,
@@ -12,11 +13,14 @@ import {
   TimeField,
   WorkspaceEvent,
 } from "@antelopejs/interface-event-store";
+import type { ClickHouseSettings } from "@clickhouse/client";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { Connection } from "../connection";
 import { createProvider } from "../provider";
+import type { Statement } from "../statement";
 import { newStreamName, newWorkspace, Server } from "./helpers/server";
 
 const MS_PER_DAY = 86_400_000;
@@ -190,65 +194,61 @@ describe("an expiry that something interrupts", () => {
   });
 });
 
-describe("figures that several instances keep at once", () => {
+interface Instance {
+  connection: Connection;
+  provider: EventStoreProvider;
+}
+
+let instances: Instance[];
+let calls: ReturnType<typeof openCalls>["calls"];
+let days: ReturnType<typeof openCalls>["days"];
+
+async function declaredNow(): Promise<EventStreamDefinition> {
+  const streams = await internal.listStreams();
+  const definition = streams.find((stream) => stream.name === name);
+  assert.ok(definition);
+  return definition;
+}
+
+/** Starts another instance of the project, on a connection of its own. */
+async function start(definition: EventStreamDefinition): Promise<Instance> {
+  const connection = await Connection.open(Server.options());
+  const { provider } = createProvider(connection);
+  provider.streams.register(definition.name, definition);
+  await provider.listTenants(definition.name);
+  const instance = { connection, provider };
+  instances.push(instance);
+  return instance;
+}
+
+function useInstances(): void {
   useNewStream();
 
-  const connections: Connection[] = [];
-  let instances: EventStoreProvider[];
-  let calls: ReturnType<typeof openCalls>["calls"];
-  let days: ReturnType<typeof openCalls>["days"];
-
   beforeEach(async () => {
+    instances = [];
     ({ calls, days } = openCalls(name, tenantId));
     await calls.append(CALLS);
-    await server.keepCopiesApart(kept);
-    const streams = await internal.listStreams();
-    const definition = streams.find((stream) => stream.name === name);
-    assert.ok(definition);
-    instances = await Promise.all(
-      [1, 2, 3].map(async () => {
-        const connection = await Connection.open(Server.options());
-        connections.push(connection);
-        const { provider } = createProvider(connection);
-        provider.streams.register(name, definition);
-        await provider.listTenants(name);
-        return provider;
-      }),
-    );
   });
 
   afterEach(async () => {
-    await Promise.all(connections.splice(0).map((each) => each.close()));
+    await Promise.all(instances.map(({ connection }) => connection.close()));
   });
+}
 
-  it("count once, though each instance stored them", async () => {
-    const { promise: allReady, resolve } = Promise.withResolvers<void>();
-    let ready = 0;
-    const held = mock.method(
-      Connection.prototype,
-      "run",
-      async function (
-        this: Connection,
-        ...query: Parameters<Connection["run"]>
-      ) {
-        ready += 1;
-        if (ready === instances.length) {
-          held.mock.restore();
-          resolve();
-        }
-        await allReady;
-        await this.run(...query);
-      },
-    );
+describe("figures that several instances store at once", () => {
+  useInstances();
+
+  it("count once, whichever instance stores them", async () => {
+    const definition = await declaredNow();
+    await Promise.all([1, 2, 3].map(() => start(definition)));
 
     await Promise.all(
-      instances.map((each) => expireOn(each, { stream: name, tenantId })),
+      instances.map(({ provider }) =>
+        expireOn(provider, { stream: name, tenantId }),
+      ),
     );
 
-    assert.ok((await server.storedRows(kept)) > 2, "the rows have copies");
     assert.equal(await calls.count(), 1);
-    assert.deepEqual(await days.read(), [A, B, RECENT]);
-    await server.mergeAll(kept);
     assert.deepEqual(await days.read(), [A, B, RECENT]);
   });
 
@@ -258,9 +258,12 @@ describe("figures that several instances keep at once", () => {
       { start: daysAgo(50), groups: { route: "/c" }, figures: { calls: 9 } },
     ];
 
+    const definition = await declaredNow();
+    await Promise.all([1, 2, 3].map(() => start(definition)));
+
     await Promise.all(
-      instances.map((each) =>
-        each.writeKeptRows({ stream: name, tenantId }, "route_days", [
+      instances.map(({ provider }) =>
+        provider.writeKeptRows({ stream: name, tenantId }, "route_days", [
           first,
           second,
         ]),
@@ -272,6 +275,111 @@ describe("figures that several instances keep at once", () => {
       B,
       { ...B, route: "/c", calls: 9 },
       RECENT,
+    ]);
+  });
+});
+
+describe("an erasure while other instances run", () => {
+  useInstances();
+
+  const ada = [{ field: "route", op: "eq", value: "/a" }] as const;
+  const erased = { route: "/erased" };
+  const WITHOUT_ADA = [B, { ...A, ...erased }, { ...RECENT, ...erased }];
+
+  for (const [erasure, erase, expected] of [
+    [
+      "a rewrite",
+      () => calls.rewrite({ filter: [...ada], set: erased }),
+      WITHOUT_ADA,
+    ],
+    ["a purge", () => calls.purge({ filter: [...ada] }), [B]],
+  ] as const) {
+    it(`leaves no name in the rows they store, by ${erasure}`, async () => {
+      const other = await start(await declaredNow());
+      const { promise: isReading, resolve } = Promise.withResolvers<void>();
+      const run = other.connection.run.bind(other.connection);
+      const slowed = mock.method(
+        other.connection,
+        "run",
+        async (query: string, ...rest: [Statement, ClickHouseSettings]) => {
+          slowed.mock.restore();
+          const [statement, settings] = rest;
+          const stored = run(
+            `${query} WHERE sleepEachRow(0.3) = 0`,
+            statement,
+            { ...settings, query_plan_enable_optimizations: 0 },
+          );
+          resolve();
+          await stored;
+        },
+      );
+
+      const expired = expireOn(other.provider, { stream: name, tenantId });
+      await isReading;
+      await sleep(100);
+      await erase();
+      await expired;
+
+      assert.deepEqual(await days.read(), expected);
+      await expireOn(internal, { stream: name, tenantId });
+      assert.deepEqual(await days.read(), expected);
+    });
+  }
+
+  it("is finished by another when its instance dies half way", async () => {
+    await expireOn(internal, { stream: name, tenantId });
+    await calls.append([{ at: daysAgo(50), route: "/a", ms: 20 }]);
+    const { connection, provider } = await start(await declaredNow());
+    const { promise: isHalfWay, resolve } = Promise.withResolvers<void>();
+    const mutate = connection.mutate.bind(connection);
+    mock.method(
+      connection,
+      "mutate",
+      async (...change: Parameters<Connection["mutate"]>) => {
+        if (change[0] === kept) {
+          resolve();
+          await new Promise(() => undefined);
+        }
+        await mutate(...change);
+      },
+    );
+    void provider.rewrite({ stream: name, tenantId, filter: [...ada] }, erased);
+    await isHalfWay;
+
+    await server.ageTurns(name);
+    await expireOn(internal, { stream: name, tenantId });
+
+    assert.deepEqual(await days.read(), WITHOUT_ADA);
+    assert.equal(await calls.count(), 1);
+    assert.equal(await server.changesWrittenDown(name), 0);
+  });
+
+  it("reaches a rollup declared after its instance started", async () => {
+    const declared = { ...(await declaredNow()), name: newStreamName() };
+    const partition = { stream: declared.name, tenantId };
+    const older = await start({ ...declared, rollups: undefined });
+    await older.provider.append(partition, [
+      { _id: "1", at: daysAgo(50), route: "/a" },
+      { _id: "2", at: daysAgo(5), route: "/a" },
+    ]);
+    const newer = await start(declared);
+    await expireOn(newer.provider, partition);
+
+    await older.provider.rewrite({ ...partition, filter: [...ada] }, erased);
+
+    const rows = await newer.provider.readRollup(
+      { ...partition, rollup: "route_days", filter: [] },
+      {
+        groupBy: ["start", "route"],
+        order: [
+          { field: "start", direction: "asc" },
+          { field: "route", direction: "asc" },
+        ],
+      },
+    );
+    assert.deepEqual(rows, [
+      { start: daysAgo(50), ...erased, calls: 1, averageMs: null },
+      { start: daysAgo(5), ...erased, calls: 1, averageMs: null },
     ]);
   });
 });
