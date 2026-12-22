@@ -110,6 +110,7 @@ TTL viewedAt + toIntervalSecond(7776000) DELETE WHERE 1
 
 - A project-wide stream has an empty `_tenantId`. A field whose name starts with `_` gets a second `_`.
 - A field added to a stream becomes a column. A field removed or retyped is refused, and the table stays as it is.
+- The `indexes` of a stream create nothing here. The sort key finds the events of a workspace and a date range, and ClickHouse scans those for the other filters.
 - **In your own SQL, read the table with `FINAL`.** An event sent twice sits there twice until ClickHouse merges its copies.
 
 ## How it behaves
