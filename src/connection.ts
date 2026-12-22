@@ -59,6 +59,7 @@ export class Connection {
       log: { level: ClickHouseLogLevel.OFF },
       clickhouse_settings: {
         do_not_merge_across_partitions_select_final: 1,
+        join_use_nulls: 0,
         output_format_json_quote_64bit_integers: 0,
       },
     });

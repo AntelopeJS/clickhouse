@@ -324,14 +324,21 @@ export class RollupTable {
     );
   }
 
-  /** The kept rows, and what the events count for every other row. */
+  /**
+   * The kept rows, and what the events count for every other row. With `NOT IN`
+   * or an anti join, ClickHouse computes the key of each event and not of each
+   * row, which doubles the time of a read.
+   */
   #rowsIn(statement: Statement, range: DateRange): string {
+    const counted = `SELECT ${this.#columns}, ${this.#key} AS _key FROM (${this.#countedIn(statement, range)})`;
     return `SELECT ${this.#columns} FROM (${this.#keptIn(statement, range)})
       UNION ALL
-      SELECT ${this.#columns} FROM (${this.#countedIn(statement, range)})
-      WHERE ${this.#key} NOT IN (
-        SELECT ${this.#key} FROM (${this.#keptIn(statement, range)})
-      )`;
+      SELECT ${this.#columns} FROM (${counted}) AS _counted
+      LEFT JOIN (
+        SELECT DISTINCT ${this.#key} AS _key, 1 AS _isKept
+        FROM (${this.#keptIn(statement, range)})
+      ) AS _kept USING (_key)
+      WHERE _isKept = 0`;
   }
 
   #keptIn(statement: Statement, range: DateRange): string {
