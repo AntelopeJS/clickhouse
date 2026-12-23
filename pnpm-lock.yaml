@@ -86,7 +86,7 @@ packages:
     resolution: {integrity: sha512-khzVzBLunqGrLZh9A76NEq5kkUKcCbdvvknd8n2aBuTCaoYOLmUCAOegEchUHom705Fpq+I77WAI6wuJLBbDFg==}
 
   '@antelopejs/interface-event-store@file:vendor/antelopejs-interface-event-store-0.1.0.tgz':
-    resolution: {integrity: sha512-Wus+HDsx61UoCmiwmyMz3zepDyuIK+xBp0M/W0ubecT9FTo+YmGOkGVHFk14t9MFP9hMLhWJ8wKjiobAIS9wxQ==, tarball: file:vendor/antelopejs-interface-event-store-0.1.0.tgz}
+    resolution: {integrity: sha512-VlmIaGCq4m2POVgws2OOP2FxCXy+J1WPN5vmIpPKkhp7QmtsX/ut1smYqYFGMZkgva3fetKhyi2jjjV8QzatKQ==, tarball: file:vendor/antelopejs-interface-event-store-0.1.0.tgz}
     version: 0.1.0
     peerDependencies:
       '@antelopejs/interface-core': ~0.5.1

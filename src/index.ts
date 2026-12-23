@@ -16,6 +16,7 @@ export async function construct(options?: Options): Promise<void> {
   connection = await Connection.open(options);
   store = createProvider(connection);
   ImplementInterface(eventStore, { internal: store.provider });
+  eventStore.OfferNewestOfEach(store.readNewestOfEach);
 }
 
 export function start(): void {
