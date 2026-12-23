@@ -42,6 +42,8 @@ export class StoredStream {
   readonly #rollups = new Map<string, RollupTable>();
   readonly #declared: readonly string[];
   readonly #inTurn = createTurns();
+  readonly #inLookTurn = createTurns();
+  #nextLook?: Promise<StoredStream>;
   #turns?: SharedTurns<Change>;
   readonly events: EventTable;
 
@@ -92,8 +94,17 @@ export class StoredStream {
   /**
    * The stream with the rollups it has now. During a deploy, an instance of the
    * new version can declare one, or a figure more, that this one does not know.
+   * The calls made before a look starts share it.
    */
-  async #latest(): Promise<StoredStream> {
+  #latest(): Promise<StoredStream> {
+    this.#nextLook ??= this.#inLookTurn(() => {
+      this.#nextLook = undefined;
+      return this.#look();
+    });
+    return this.#nextLook;
+  }
+
+  async #look(): Promise<StoredStream> {
     const { name, rollups } = this.#schema;
     const stored = await storedTableOf(this.#connection, name);
     if (!stored) throw new Error(`The table of event stream ${name} is gone`);

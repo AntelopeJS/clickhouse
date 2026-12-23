@@ -1,0 +1,185 @@
+import type {
+  EventSelection,
+  EventStoreProvider,
+  EventStreamDefinition,
+} from "@antelopejs/interface-event-store";
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+
+import { Connection } from "../connection";
+import { createProvider } from "../provider";
+import type { Statement } from "../statement";
+import { at, newStreamName, Server } from "./helpers/server";
+
+const EVENTS = 10_000;
+const PURGED = 3000;
+
+let server: Server;
+let definition: EventStreamDefinition;
+let instances: { connection: Connection; provider: EventStoreProvider }[];
+
+/** Starts an instance of the project, on a connection of its own. */
+async function start(): Promise<EventStoreProvider> {
+  const connection = await Connection.open(Server.options());
+  const { provider } = createProvider(connection);
+  provider.streams.register(definition.name, definition);
+  await provider.listTenants(definition.name);
+  instances.push({ connection, provider });
+  return provider;
+}
+
+const eventAt = (index: number): EventSelection => ({
+  stream: definition.name,
+  filter: [{ field: "_id", op: "eq", value: `${index}` }],
+});
+
+const everyEvent = async (provider: EventStoreProvider) =>
+  provider.read(
+    { stream: definition.name, filter: [] },
+    {
+      sort: { field: "at", direction: "asc" },
+      offset: 0,
+      limit: EVENTS,
+    },
+  );
+
+function useNewStream(): void {
+  before(async () => {
+    server = await Server.connect();
+  });
+
+  after(() => server.close());
+
+  beforeEach(() => {
+    instances = [];
+    definition = {
+      name: newStreamName(),
+      scope: "project",
+      timeField: "at",
+      fields: {
+        at: { type: "date", filterable: true },
+        name: { type: "string", filterable: true },
+        city: { type: "string", filterable: true },
+      },
+      retention: "forever",
+    };
+  });
+
+  afterEach(async () => {
+    mock.restoreAll();
+    await Promise.all(instances.map(({ connection }) => connection.close()));
+  });
+}
+
+describe("rewrites and purges made at once", () => {
+  useNewStream();
+
+  for (const count of [1, 2]) {
+    it(`are all applied, from ${count} instance(s)`, async function () {
+      this.timeout(300_000);
+      const providers = await Promise.all(
+        Array.from({ length: count }, () => start()),
+      );
+      const [first] = providers;
+      await server.run(
+        `INSERT INTO ${server.table(definition.name)} (_tenantId, at, _id, name)
+        SELECT '', toDateTime64('2026-03-10 00:00:00', 3, 'UTC') + toIntervalSecond(number),
+          toString(number), 'old'
+        FROM numbers(${EVENTS})`,
+      );
+      const everyOne = (length: number) => Array.from({ length }, (_, i) => i);
+
+      await Promise.all(
+        everyOne(EVENTS).map((index) =>
+          providers[index % count].rewrite(eventAt(index), {
+            name: `new ${index}`,
+          }),
+        ),
+      );
+      const rewritten = await everyEvent(first);
+      assert.equal(rewritten.length, EVENTS);
+      assert.deepEqual(
+        rewritten.filter(({ _id, name }) => name !== `new ${_id}`),
+        [],
+      );
+
+      await Promise.all(
+        everyOne(PURGED).map((index) =>
+          providers[index % count].purge(eventAt(index)),
+        ),
+      );
+      const left = await everyEvent(first);
+      assert.equal(left.length, EVENTS - PURGED);
+      assert.equal(left[0]._id, `${PURGED}`);
+    });
+  }
+
+  it("reject one by one when ClickHouse refuses them", async () => {
+    const provider = await start();
+    const partition = { stream: definition.name };
+    await provider.append(
+      partition,
+      [0, 1, 2, 3, 4, 5].map((index) => ({
+        _id: `${index}`,
+        at: at(`0${index}:00:00`),
+        name: "old",
+      })),
+    );
+    await server.run(
+      `ALTER TABLE ${server.table(definition.name)} DROP COLUMN city`,
+    );
+
+    const outcomes = await Promise.allSettled([
+      provider.rewrite(eventAt(0), { name: "new" }),
+      provider.rewrite(eventAt(1), { name: "new" }),
+      provider.rewrite(eventAt(2), { city: "Mons" }),
+      provider.purge(eventAt(3)),
+      provider.rewrite(eventAt(4), { name: "new" }),
+    ]);
+
+    assert.deepEqual(
+      outcomes.map(({ status }) => status),
+      ["fulfilled", "fulfilled", "rejected", "fulfilled", "fulfilled"],
+    );
+    const names = await server.rows(
+      `SELECT _id, name FROM ${server.table(definition.name)} FINAL ORDER BY _id`,
+    );
+    assert.deepEqual(names, [
+      ["0", "new"],
+      ["1", "new"],
+      ["2", "old"],
+      ["4", "new"],
+      ["5", "old"],
+    ]);
+  });
+});
+
+describe("a rewrite that ClickHouse skips for a newer mutation", () => {
+  useNewStream();
+
+  it("is sent again before it resolves", async () => {
+    const provider = await start();
+    await provider.append({ stream: definition.name }, [
+      { _id: "0", at: at("01:00:00"), name: "old" },
+    ]);
+    const [{ connection }] = instances;
+    const run = connection.run.bind(connection);
+    const skipped = mock.method(
+      connection,
+      "run",
+      async (query: string, statement: Statement) => {
+        skipped.mock.restore();
+        await run(query.replace("WHERE", "WHERE 0 AND"), statement);
+        await server.run(
+          `ALTER TABLE ${server.table(definition.name)} DELETE WHERE 0`,
+        );
+      },
+    );
+
+    await provider.rewrite(eventAt(0), { name: "new" });
+
+    assert.equal(skipped.mock.callCount(), 1);
+    const [event] = await everyEvent(provider);
+    assert.equal(event.name, "new");
+  });
+});

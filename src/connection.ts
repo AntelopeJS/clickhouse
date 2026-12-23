@@ -1,16 +1,16 @@
 import {
   type ClickHouseClient,
-  ClickHouseError,
   ClickHouseLogLevel,
   type ClickHouseSettings,
   createClient,
 } from "@clickhouse/client";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { DEFAULT_DATABASE, DEFAULT_URL, type Options } from "./config";
+import { type Command, MutationQueue } from "./mutation-queue";
 import { type Bindable, identifier, Statement } from "./statement";
+import { createTurns } from "./turns";
 
 /**
  * An insert holds a connection until ClickHouse flushes it, up to 200 ms, and
@@ -18,13 +18,11 @@ import { type Bindable, identifier, Statement } from "./statement";
  * streams would keep every read waiting.
  */
 const MAX_CONNECTIONS = 100;
+const MAX_CHECKS = 8;
 
 export const ANY_PARTITIONS: ClickHouseSettings = {
   max_partitions_per_insert_block: "0",
 };
-
-const FIRST_POLL_MS = 10;
-const SLOWEST_POLL_MS = 1000;
 
 type Cell = string | number | boolean | null;
 
@@ -36,6 +34,8 @@ export type NewRow = Readonly<Record<string, Bindable>>;
 export class Connection {
   readonly #client: ClickHouseClient;
   readonly #database: string;
+  readonly #mutations = new Map<string, MutationQueue>();
+  readonly #inCheckTurn = createTurns(MAX_CHECKS);
 
   private constructor(client: ClickHouseClient, database: string) {
     this.#client = client;
@@ -116,6 +116,15 @@ export class Connection {
     return await result.json<Row>();
   }
 
+  /**
+   * Runs a query that a purge or a rewrite makes before it changes anything. Of
+   * thousands made at once, only a few run, which leaves the connections to the
+   * appends and the reads.
+   */
+  check(query: string, statement: Statement): Promise<Row[]> {
+    return this.#inCheckTurn(() => this.rows(query, statement));
+  }
+
   async run(
     query: string,
     statement?: Statement,
@@ -182,56 +191,22 @@ export class Connection {
   }
 
   /**
-   * Runs an `ALTER TABLE ... UPDATE` or `DELETE` and resolves once every part
-   * holds its result. The wait is a poll: `mutations_sync` would hold one
-   * request, which the driver gives up after `request_timeout`.
+   * Runs an `UPDATE` or a `DELETE` on a table and resolves once every part holds
+   * its result.
    *
-   * @param onSent Called unless ClickHouse refused the mutation
+   * @param onSent Called unless ClickHouse refused the command
    */
   async mutate(
     name: string,
-    command: string,
-    statement: Statement,
+    command: Command,
     onSent?: () => void,
   ): Promise<void> {
-    try {
-      await this.run(`ALTER TABLE ${this.table(name)} ${command}`, statement, {
-        mutations_sync: "0",
-      });
-    } catch (failure) {
-      if (!(failure instanceof ClickHouseError)) onSent?.();
-      throw failure;
+    let mutations = this.#mutations.get(name);
+    if (!mutations) {
+      mutations = new MutationQueue(this, name);
+      this.#mutations.set(name, mutations);
     }
-    onSent?.();
-    let pending = await this.#unfinished(name);
-    const awaited = new Set(pending.map(({ id }) => id));
-    for (
-      let pause = FIRST_POLL_MS;
-      pending.length > 0;
-      pause = Math.min(pause * 2, SLOWEST_POLL_MS)
-    ) {
-      const failed = pending.find(({ failure }) => failure !== "");
-      if (failed) {
-        throw new Error(
-          `ClickHouse cannot apply mutation ${failed.id} of ${name}: ${failed.failure}`,
-        );
-      }
-      await sleep(pause);
-      const unfinished = await this.#unfinished(name);
-      pending = unfinished.filter(({ id }) => awaited.has(id));
-    }
-  }
-
-  async #unfinished(name: string): Promise<{ id: string; failure: string }[]> {
-    const statement = new Statement();
-    const rows = await this.rows(
-      `SELECT mutation_id, latest_fail_reason FROM system.mutations WHERE ${this.whereTable(statement, name)} AND NOT is_done`,
-      statement,
-    );
-    return rows.map(([id, failure]) => ({
-      id: String(id),
-      failure: String(failure),
-    }));
+    await mutations.run(command, onSent);
   }
 
   async close(): Promise<void> {
