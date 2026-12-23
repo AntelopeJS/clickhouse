@@ -102,15 +102,18 @@ export class MutationQueue {
     }
     callOnSent(calls);
     const listed = new Statement();
-    const [[own, newest]] = await this.#connection.rows(
+    const [found] = await this.#connection.rows(
       `SELECT maxIf(${NUMBER}, position(command, ${listed.bind("String", mark)}) > 0), max(${NUMBER})
       FROM system.mutations WHERE ${this.#connection.whereTable(listed, this.#table)}`,
       listed,
     );
-    if (newest === 0) {
-      throw new Error(`ClickHouse lists no mutation of ${this.#table}`);
+    const [own, newest] = found.map(Number);
+    if (own === 0) {
+      throw new Error(
+        `ClickHouse does not list the mutation it took for ${this.#table}`,
+      );
     }
-    return own === newest ? Number(own) : undefined;
+    return own === newest ? own : undefined;
   }
 
   /**
