@@ -158,6 +158,15 @@ A stream with a rollup also has a `page_views._turns` table, where the instances
 - Dates must fall between 1900 and 2299. An event with another date is refused.
 - Half an emoji, left where a text was cut, is stored as `U+FFFD`. An `_id` or a workspace id that holds one is refused.
 
+### The newest events of several values
+
+`readNewestOfEach` takes one query, whatever the number of values. No index finds the events of one value, so the query scans the period once: give it a `from`. Here is a list that shows the newest 12 events of each of 30 values, over the whole period of 1,000,000 events, with 4 cores:
+
+| Lists read at once | One query | One `read` a value |
+| ------------------ | --------- | ------------------ |
+| One                | 60 ms     | 235 ms             |
+| Ten                | 350 ms    | 2,100 ms           |
+
 ### Retention
 
 A fixed retention becomes the time to live of the table, and ClickHouse deletes expired events in its merges. The module also applies every retention one minute after the project starts, then every 12 hours. That covers the retentions read from Settings or per workspace, and what no merge has reached yet.

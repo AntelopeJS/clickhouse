@@ -42,12 +42,26 @@ export class Server {
 
   /** How many inserts into a table succeeded. */
   async inserts(stream: string): Promise<number> {
+    return this.finished("Insert", stream);
+  }
+
+  /** How many reads of a table succeeded. */
+  async selects(stream: string): Promise<number> {
+    return this.finished("Select", stream);
+  }
+
+  private async finished(
+    kind: "Insert" | "Select",
+    stream: string,
+  ): Promise<number> {
     const statement = new Statement();
     const text = statement.bind("String", `%${stream}%`);
+    const ofKind = statement.bind("String", kind);
     await this.run("SYSTEM FLUSH LOGS");
     const [[count]] = await this.connection.rows(
       `SELECT count() FROM system.query_log
-      WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND query LIKE ${text}`,
+      WHERE type = 'QueryFinish' AND query_kind = ${ofKind} AND query LIKE ${text}
+        AND NOT has(tables, 'system.query_log')`,
       statement,
     );
     return Number(count);

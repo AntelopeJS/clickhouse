@@ -3,6 +3,7 @@ import {
   type EventStoreProvider,
   type EventStreamDefinition,
   IsIncompatibleStreamError,
+  type ReadNewestOfEach,
   type StoredEvent,
 } from "@antelopejs/interface-event-store";
 
@@ -27,6 +28,7 @@ interface DeclaredStream {
 
 export interface EventStore {
   provider: EventStoreProvider;
+  readNewestOfEach: ReadNewestOfEach;
   appendsSettled: () => Promise<void>;
   /** Finishes the purges, rewrites and expiries that dead instances left. */
   finishLeft: () => Promise<void>;
@@ -36,6 +38,15 @@ async function finishLeftIn(streams: readonly DeclaredStream[]): Promise<void> {
   await Promise.all(
     streams.map(async ({ stored }) => (await stored()).finishLeft()),
   );
+}
+
+function newestOfEachIn(
+  storedStream: (name: string) => Promise<StoredStream>,
+): ReadNewestOfEach {
+  return async (selection, request) => {
+    const stream = await storedStream(selection.stream);
+    return stream.events.readNewestOfEach(selection, request);
+  };
 }
 
 export function createProvider(connection: Connection): EventStore {
@@ -156,6 +167,7 @@ export function createProvider(connection: Connection): EventStore {
   };
   return {
     provider,
+    readNewestOfEach: newestOfEachIn(storedStream),
     async appendsSettled() {
       while (appends.size > 0) await Promise.allSettled(appends);
     },

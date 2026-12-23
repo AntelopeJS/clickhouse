@@ -1,9 +1,11 @@
 import type {
   EventAggregateRequest,
   EventAggregateRow,
+  EventCondition,
   EventFieldType,
   EventGroupRequest,
   EventMeasureRequest,
+  EventNewestRequest,
   EventPageRequest,
   EventPartition,
   EventSelection,
@@ -146,13 +148,6 @@ export class EventTable {
     { sort, after, offset, limit, fields }: EventPageRequest,
   ): Promise<StoredEvent[]> {
     const statement = new Statement();
-    const paths = (fields ?? [...this.types.keys()]).map((path) =>
-      path.split("."),
-    );
-    const columns = [
-      ...Map.groupBy([[this.#timeField], ...paths], ([root]) => root),
-    ].filter(([root]) => root !== ID_COLUMN);
-    const key = `(${this.#time}, ${ID_COLUMN})`;
     const nulls = sort.direction === "asc" ? "FIRST" : "LAST";
     const order = this.#orderBy(
       selection,
@@ -161,14 +156,58 @@ export class EventTable {
         (field) => `${columnOf(field)} ${sort.direction} NULLS ${nulls}`,
       ),
     );
+    const found = `${this.#where(statement, selection, after && { after, sort })}
+      ORDER BY ${order}
+      LIMIT ${statement.bind("UInt64", limit)} OFFSET ${statement.bind("UInt64", offset)}`;
+    return this.#eventsFound(statement, selection, { found, order, fields });
+  }
+
+  /** Reads the newest events of each value in one pass over the selection. */
+  async readNewestOfEach(
+    selection: EventSelection,
+    { field, values, limit, fields }: EventNewestRequest,
+  ): Promise<StoredEvent[]> {
+    const statement = new Statement();
+    const filled = values.filter((value) => value !== null);
+    const oneOf: EventCondition[] = [{ field, op: "in", value: filled }];
+    if (filled.length < values.length) {
+      oneOf.push({ field, op: "eq", value: null });
+    }
+    const filter = [...selection.filter, { any: oneOf }];
+    const order = this.#orderBy(selection, "desc", [
+      `${this.#time} DESC`,
+      `${ID_COLUMN} DESC`,
+    ]);
+    const found = `${this.#where(statement, { ...selection, filter })}
+      ORDER BY ${order}
+      LIMIT ${statement.bind("UInt64", limit)} BY ${columnOf(field)}`;
+    return this.#eventsFound(statement, selection, { found, order, fields });
+  }
+
+  /**
+   * Reads the columns of the events that `found` picks, the end of a query from
+   * its conditions on. Picking them first spares the other columns of the rest.
+   */
+  async #eventsFound(
+    statement: Statement,
+    range: DateRange,
+    {
+      found,
+      order,
+      fields,
+    }: { found: string; order: string; fields?: readonly string[] },
+  ): Promise<StoredEvent[]> {
+    const paths = (fields ?? [...this.types.keys()]).map((path) =>
+      path.split("."),
+    );
+    const columns = [
+      ...Map.groupBy([[this.#timeField], ...paths], ([root]) => root),
+    ].filter(([root]) => root !== ID_COLUMN);
     const rows = await this.#connection.rows(
       `SELECT ${[ID_COLUMN, ...columns.map(([root]) => selected(this.typeAt(root), columnOf(root)))].join(", ")}
       FROM ${this.#table} FINAL
-      WHERE ${this.#whereKey(statement, selection)} AND ${key} IN (
-        SELECT ${this.#time}, ${ID_COLUMN} FROM ${this.#table} FINAL
-        WHERE ${this.#where(statement, selection, after && { after, sort })}
-        ORDER BY ${order}
-        LIMIT ${statement.bind("UInt64", limit)} OFFSET ${statement.bind("UInt64", offset)}
+      WHERE ${this.#whereKey(statement, range)} AND (${this.#time}, ${ID_COLUMN}) IN (
+        SELECT ${this.#time}, ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${found}
       )
       ORDER BY ${order}`,
       statement,
