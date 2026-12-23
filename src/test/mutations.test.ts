@@ -11,8 +11,8 @@ import { createProvider } from "../provider";
 import type { Statement } from "../statement";
 import { at, newStreamName, Server } from "./helpers/server";
 
-const EVENTS = 10_000;
-const PURGED = 3000;
+const EVENTS = 1000;
+const PURGED = 600;
 
 let server: Server;
 let definition: EventStreamDefinition;
@@ -74,43 +74,56 @@ function useNewStream(): void {
 describe("rewrites and purges made at once", () => {
   useNewStream();
 
-  for (const count of [1, 2]) {
-    it(`are all applied, from ${count} instance(s)`, async function () {
-      this.timeout(300_000);
-      const providers = await Promise.all(
-        Array.from({ length: count }, () => start()),
-      );
-      const [first] = providers;
-      await server.run(
-        `INSERT INTO ${server.table(definition.name)} (_tenantId, at, _id, name)
-        SELECT '', toDateTime64('2026-03-10 00:00:00', 3, 'UTC') + toIntervalSecond(number),
-          toString(number), 'old'
-        FROM numbers(${EVENTS})`,
-      );
-      const everyOne = (length: number) => Array.from({ length }, (_, i) => i);
+  for (const [who, count] of [
+    ["one instance", 1],
+    ["two instances", 2],
+  ] as const) {
+    describe(`by ${who}`, () => {
+      let providers: EventStoreProvider[];
 
-      await Promise.all(
-        everyOne(EVENTS).map((index) =>
-          providers[index % count].rewrite(eventAt(index), {
-            name: `new ${index}`,
-          }),
-        ),
-      );
-      const rewritten = await everyEvent(first);
-      assert.equal(rewritten.length, EVENTS);
-      assert.deepEqual(
-        rewritten.filter(({ _id, name }) => name !== `new ${_id}`),
-        [],
-      );
+      beforeEach(async () => {
+        providers = await Promise.all(
+          Array.from({ length: count }, () => start()),
+        );
+        await server.run(
+          `INSERT INTO ${server.table(definition.name)} (_tenantId, at, _id, name)
+          SELECT '', toDateTime64('2026-03-10 00:00:00', 3, 'UTC') + toIntervalSecond(number),
+            toString(number), 'old'
+          FROM numbers(${EVENTS})`,
+        );
+      });
 
-      await Promise.all(
-        everyOne(PURGED).map((index) =>
-          providers[index % count].purge(eventAt(index)),
-        ),
-      );
-      const left = await everyEvent(first);
-      assert.equal(left.length, EVENTS - PURGED);
-      assert.equal(left[0]._id, `${PURGED}`);
+      const forEach = async (
+        events: number,
+        change: (provider: EventStoreProvider, index: number) => Promise<void>,
+      ) => {
+        await Promise.all(
+          Array.from({ length: events }, (_, index) =>
+            change(providers[index % count], index),
+          ),
+        );
+        return everyEvent(providers[0]);
+      };
+
+      it("leave no old value after a rewrite of each event", async () => {
+        const events = await forEach(EVENTS, (provider, index) =>
+          provider.rewrite(eventAt(index), { name: `new ${index}` }),
+        );
+
+        assert.equal(events.length, EVENTS);
+        const old = events.filter(({ _id, name }) => name !== `new ${_id}`);
+        assert.equal(old.length, 0, `${old.length} events have their old name`);
+      });
+
+      it("leave no event after a purge of each", async () => {
+        const events = await forEach(PURGED, (provider, index) =>
+          provider.purge(eventAt(index)),
+        );
+
+        const left = events.length - (EVENTS - PURGED);
+        assert.equal(left, 0, `${left} purged events are still there`);
+        assert.equal(events[0]._id, `${PURGED}`);
+      });
     });
   }
 

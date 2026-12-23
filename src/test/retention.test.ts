@@ -15,10 +15,11 @@ import { isDeepStrictEqual } from "node:util";
 import { applyRetentionDaily } from "../daily-retention";
 import { newStreamName, newWorkspace, Server } from "./helpers/server";
 
-const MS_PER_HOUR = 3_600_000;
+const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
 const APPLIED_WITHIN_MS = 15_000;
-/** How long an hour lasts under the clock of the daily pass. */
+/** How long an hour lasts for a timer of the daily pass. */
 const HOUR_LASTS_MS = 5;
 
 const daysAgo = (days: number) => new Date(Date.now() - days * MS_PER_DAY);
@@ -127,18 +128,17 @@ describe("a fixed retention", () => {
 });
 
 describe("the daily pass", () => {
-  let clock: NodeJS.Timeout;
-
   beforeEach(() => {
-    mock.timers.enable({ apis: ["setTimeout"] });
-    clock = setInterval(() => {
-      mock.timers.tick(MS_PER_HOUR);
-    }, HOUR_LASTS_MS);
+    const start = globalThis.setTimeout;
+    mock.method(globalThis, "setTimeout", (task: () => void, ms?: number) =>
+      ms === undefined || ms < MS_PER_MINUTE
+        ? start(task, ms)
+        : start(task, (ms / MS_PER_HOUR) * HOUR_LASTS_MS),
+    );
   });
 
   afterEach(() => {
-    clearInterval(clock);
-    mock.timers.reset();
+    mock.restoreAll();
   });
 
   it("applies a retention read at runtime and one per workspace, again and again", async () => {
@@ -163,7 +163,7 @@ describe("the daily pass", () => {
       const deadline = performance.now() + APPLIED_WITHIN_MS;
       let counts: number[];
       do {
-        await sleep(MS_PER_HOUR);
+        await sleep(HOUR_LASTS_MS);
         counts = await Promise.all(logs.map((stream) => stream.count()));
       } while (
         !isDeepStrictEqual(counts, expected) &&
