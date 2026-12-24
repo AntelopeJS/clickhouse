@@ -220,10 +220,10 @@ CI runs the whole test suite, with the conformance suite of the interface, on **
 
 <!-- antelopejs-docs-compat:start -->
 
-| Package                             | Supported | Tested with                                              |
-| ----------------------------------- | --------- | -------------------------------------------------------- |
-| `@antelopejs/interface-core`        | `~0.5.1`  | `0.5.5`                                                  |
-| `@antelopejs/interface-event-store` | `~0.1.0`  | `file:vendor/antelopejs-interface-event-store-0.1.0.tgz` |
+| Package                             | Supported | Tested with |
+| ----------------------------------- | --------- | ----------- |
+| `@antelopejs/interface-core`        | `~0.5.1`  | `0.5.5`     |
+| `@antelopejs/interface-event-store` | `~0.1.0`  | `0.1.0`     |
 
 <!-- antelopejs-docs-compat:end -->
 

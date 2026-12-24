@@ -372,6 +372,3 @@ $RECYCLE.BIN/
 .pnpm-store
 
 .idea
-
-# The event store contract, until it is on npm
-!vendor/*.tgz
