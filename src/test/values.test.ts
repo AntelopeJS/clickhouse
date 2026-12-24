@@ -1,0 +1,286 @@
+import {
+  EventField,
+  Filterable,
+  GetEventStream,
+  internal,
+  RegisterEventStream,
+  TimeField,
+  WorkspaceEvent,
+} from "@antelopejs/interface-event-store";
+import assert from "node:assert/strict";
+
+import { newStreamName, newWorkspace, Server } from "./helpers/server";
+
+const NAME = newStreamName();
+
+@RegisterEventStream(NAME, { retention: "forever" })
+class Request extends WorkspaceEvent {
+  @TimeField() declare at: Date;
+  @Filterable() @EventField("string") declare uri?: string;
+  @Filterable() @EventField("date") declare expiresAt?: Date;
+  @Filterable() @EventField("json") declare body?: unknown;
+  @Filterable() @EventField("string") declare _tenantId?: string;
+  @Filterable() @EventField("string") declare "it's a `field`\\"?: string;
+}
+
+const HOSTILE = [
+  "' OR 1 = 1 --",
+  "\\' OR 1 = 1 --",
+  "{p0:String}",
+  "%",
+  "\\N",
+  "\u0000\t\r\n\\",
+  "🦌 é",
+];
+
+const newLog = () => GetEventStream(Request, newWorkspace());
+
+describe("text", () => {
+  it("matches text that looks like SQL to itself alone", async () => {
+    const requests = newLog();
+    await requests.append(
+      HOSTILE.map((uri, index) => ({
+        _id: `${index}`,
+        at: new Date(index),
+        uri,
+        body: { [uri]: uri },
+      })),
+    );
+
+    for (const [index, value] of HOSTILE.entries()) {
+      for (const field of ["uri", `body.${value}`] as const) {
+        for (const condition of [
+          { field, op: "eq", value },
+          { field, op: "in", value: [value] },
+        ] as const) {
+          const { events } = await requests.read({
+            filter: [condition],
+            limit: 10,
+          });
+          assert.deepEqual(events, [
+            {
+              _id: `${index}`,
+              at: new Date(index),
+              uri: value,
+              body: { [value]: value },
+            },
+          ]);
+        }
+      }
+    }
+    await requests.rewrite({
+      filter: [{ field: "_id", op: "eq", value: "0" }],
+      set: { uri: HOSTILE[1], body: HOSTILE[1] },
+    });
+    assert.equal(
+      await requests.count({
+        filter: [{ field: "body", op: "eq", value: HOSTILE[1] }],
+      }),
+      1,
+    );
+  });
+
+  it("stores half an emoji as U+FFFD, wherever it sits", async () => {
+    const requests = newLog();
+    const uris = [
+      "cut \ud83e",
+      "\udd8c cut",
+      "a\ud83eb\udd8cc",
+      "\udd8c\ud83e",
+      "🦌",
+    ];
+    await requests.append(
+      uris.map((uri, index) => ({ at: new Date(index), uri })),
+    );
+    const { events } = await requests.read({
+      sort: { direction: "asc" },
+      limit: 9,
+    });
+    assert.deepEqual(
+      events.map(({ uri }) => uri),
+      ["cut \ufffd", "\ufffd cut", "a\ufffdb\ufffdc", "\ufffd\ufffd", "🦌"],
+    );
+    const filter = [{ field: "uri", op: "in", value: uris }] as const;
+    assert.equal(await requests.count({ filter }), uris.length);
+  });
+
+  it("refuses half an emoji in an id, where two ids would become one", async () => {
+    const at = new Date(0);
+    for (const half of ["\ud83e", "\udd8c"]) {
+      const workspace = GetEventStream(Request, half);
+      await assert.rejects(newLog().append([{ _id: half, at }]), TypeError);
+      await assert.rejects(workspace.append([{ at }]), TypeError);
+      await assert.rejects(workspace.count(), TypeError);
+    }
+  });
+});
+
+describe("dates", () => {
+  it("keeps a date to the millisecond, before 1970 too", async () => {
+    const requests = newLog();
+    const dates = [
+      "1900-01-01T00:00:00.001Z",
+      "1969-12-31T23:59:58.500Z",
+      "1970-01-01T00:00:00.000Z",
+      "2026-03-29T01:30:00.999Z",
+      "2299-12-31T23:59:59.998Z",
+    ].map((text) => new Date(text));
+    await requests.append(dates.map((at) => ({ at, expiresAt: at })));
+
+    const { events } = await requests.read({
+      sort: { direction: "asc" },
+      limit: 10,
+    });
+
+    assert.deepEqual(
+      events.map(({ at }) => at),
+      dates,
+    );
+    for (const value of dates) {
+      assert.equal(
+        await requests.count({
+          from: value,
+          to: new Date(value.getTime() + 1),
+          filter: [{ field: "expiresAt", op: "eq", value }],
+        }),
+        1,
+      );
+    }
+    assert.deepEqual(
+      await requests.aggregate({
+        measures: { first: { min: "expiresAt" }, last: { max: "at" } },
+      }),
+      [{ first: dates[0], last: dates.at(-1) }],
+    );
+  });
+
+  it("refuses to store a date that ClickHouse would change", async () => {
+    const requests = newLog();
+    const at = new Date("2026-01-01T00:00:00Z");
+    const never = new Date("9999-12-31T23:59:59.999Z");
+
+    await assert.rejects(
+      requests.append([{ at, expiresAt: never }]),
+      RangeError,
+    );
+    await assert.rejects(requests.append([{ at: never }]), RangeError);
+    await requests.append([{ at, expiresAt: at }]);
+    await assert.rejects(
+      requests.rewrite({ to: never, set: { expiresAt: never } }),
+      RangeError,
+    );
+    assert.equal(await requests.count(), 1);
+  });
+
+  it("compares with dates out of its range", async () => {
+    const requests = newLog();
+    const [longAgo, never] = [new Date(-8.64e15), new Date(8.64e15)];
+    const at = new Date("2026-01-01T00:00:00Z");
+    await requests.append([{ at, expiresAt: at }]);
+
+    assert.equal(await requests.count({ from: longAgo, to: never }), 1);
+    assert.equal(await requests.count({ from: never }), 0);
+    assert.equal(await requests.count({ to: longAgo }), 0);
+    const matching = (op: "eq" | "gt" | "lt" | "ne", value: Date) =>
+      requests.count({ filter: [{ field: "expiresAt", op, value }] });
+    assert.deepEqual(
+      [
+        await matching("lt", never),
+        await matching("gt", longAgo),
+        await matching("eq", never),
+        await matching("ne", never),
+      ],
+      [1, 1, 0, 1],
+    );
+  });
+});
+
+describe("the columns of a table", () => {
+  it("finds a path in json that ClickHouse alone could not parse", async () => {
+    const requests = newLog();
+    const at = new Date("2026-01-01T00:00:00Z");
+    const numbers = [
+      1.2345678901234567e20,
+      -1.2345678901234567e20,
+      0.000001234567890123456,
+      1e21,
+      Number.MAX_SAFE_INTEGER,
+      -0.5,
+    ];
+    await requests.append([
+      { _id: "numbers", at, body: { kind: "numbers", numbers } },
+      { _id: "cut", at, body: { kind: "cut", agent: "deer \ud83e" } },
+      {
+        _id: "kept",
+        at,
+        body: { kind: "kept", text: "\\ud83e 🦌 12345678901234567890123" },
+      },
+    ]);
+
+    const bodyOf = async (value: string) => {
+      const { events } = await requests.read({
+        filter: [{ field: "body.kind", op: "eq", value }],
+        limit: 10,
+      });
+      return events.map(({ body }) => body);
+    };
+    assert.deepEqual(await bodyOf("numbers"), [{ kind: "numbers", numbers }]);
+    assert.deepEqual(await bodyOf("cut"), [{ kind: "cut", agent: "deer �" }]);
+    assert.deepEqual(await bodyOf("kept"), [
+      { kind: "kept", text: "\\ud83e 🦌 12345678901234567890123" },
+    ]);
+  });
+
+  it("stores fields named like its own columns, or like no column", async () => {
+    const requests = newLog();
+    const at = new Date("2026-01-01T00:00:00Z");
+    const field = "it's a `field`\\";
+    const request = { _id: "named", at, _tenantId: "mine", [field]: "here" };
+    await requests.append([request]);
+
+    const { events } = await requests.read({
+      filter: [
+        { field: "_tenantId", op: "eq", value: "mine" },
+        { field, op: "contains", value: "HERE" },
+      ],
+      limit: 1,
+    });
+
+    assert.deepEqual(events, [request]);
+  });
+
+  it("appends a batch that spans more months than ClickHouse accepts by default", async () => {
+    const requests = newLog();
+    const months = Array.from({ length: 150 }, (_, month) => ({
+      at: new Date(Date.UTC(2000, month, 1)),
+    }));
+
+    await requests.append(months);
+
+    assert.equal(await requests.count(), 150);
+  });
+});
+
+describe("a table the module did not create", () => {
+  it("is refused and left as it is", async () => {
+    const server = await Server.connect();
+    const name = newStreamName();
+    await server.run(
+      `CREATE TABLE ${server.table(name)} (at DateTime) ENGINE = MergeTree ORDER BY at`,
+    );
+    const created = await server.createStatement(name);
+
+    @RegisterEventStream(name, { retention: "forever" })
+    class Taken extends WorkspaceEvent {
+      @TimeField() declare at: Date;
+    }
+
+    await assert.rejects(
+      GetEventStream(Taken, newWorkspace()).append([{ at: new Date() }]),
+      /is not an event stream/,
+    );
+    assert.equal(await server.createStatement(name), created);
+    internal.streams.unregister(name);
+    await server.close();
+  });
+});

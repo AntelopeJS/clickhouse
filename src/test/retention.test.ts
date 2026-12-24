@@ -1,0 +1,184 @@
+import {
+  type EventRetention,
+  type EventStreamOptions,
+  GetEventStream,
+  internal,
+  RegisterEventStream,
+  TimeField,
+  WorkspaceEvent,
+} from "@antelopejs/interface-event-store";
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+
+import { applyRetentionDaily } from "../daily-retention";
+import { newStreamName, newWorkspace, Server } from "./helpers/server";
+
+const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
+const APPLIED_WITHIN_MS = 15_000;
+/** How long an hour lasts for a timer of the daily pass. */
+const HOUR_LASTS_MS = 5;
+
+const daysAgo = (days: number) => new Date(Date.now() - days * MS_PER_DAY);
+
+function declare(
+  name: string,
+  retention: EventStreamOptions<[tenantId: string]>["retention"],
+) {
+  @RegisterEventStream(name, { retention })
+  class Log extends WorkspaceEvent {
+    @TimeField() declare at: Date;
+  }
+  return Log;
+}
+
+describe("a fixed retention", () => {
+  const workspace = newWorkspace();
+  let server: Server;
+  let name: string;
+
+  before(async () => {
+    server = await Server.connect();
+  });
+
+  after(() => server.close());
+
+  beforeEach(() => {
+    name = newStreamName();
+  });
+
+  afterEach(() => {
+    internal.streams.unregister(name);
+  });
+
+  const countUnder = (retention: EventRetention) =>
+    GetEventStream(declare(name, retention), workspace).count();
+
+  it("deletes what expired in the merges of ClickHouse, without the daily pass", async () => {
+    const logs = GetEventStream(declare(name, { days: 30 }), workspace);
+
+    await logs.append([{ at: daysAgo(31) }, { at: daysAgo(29) }]);
+    await server.mergeAll(name);
+
+    assert.match(
+      await server.createStatement(name),
+      /toIntervalSecond\(2592000\)/,
+    );
+    assert.equal(await server.storedRows(name), 1);
+  });
+
+  it("loses nothing to the old one when it gets longer", async () => {
+    const logs = GetEventStream(declare(name, { days: 30 }), workspace);
+    await logs.count();
+    await server.run(`SYSTEM STOP MERGES ${server.table(name)}`);
+    await logs.append([{ at: daysAgo(40) }]);
+    await logs.append([{ at: daysAgo(35) }]);
+
+    assert.equal(await countUnder({ days: 60 }), 2);
+    await server.run(`SYSTEM START MERGES ${server.table(name)}`);
+    await server.mergeAll(name);
+
+    assert.match(
+      await server.createStatement(name),
+      /toIntervalSecond\(5184000\)/,
+    );
+    assert.equal(await server.storedRows(name), 2);
+  });
+
+  it("loses nothing to the old one when it becomes forever, then fixed again", async () => {
+    const logs = GetEventStream(declare(name, { days: 30 }), workspace);
+    await logs.count();
+    await server.run(`SYSTEM STOP MERGES ${server.table(name)}`);
+    await logs.append([{ at: daysAgo(40) }]);
+    await logs.append([{ at: daysAgo(35) }]);
+
+    assert.equal(await countUnder("forever"), 2);
+    assert.doesNotMatch(await server.createStatement(name), /TTL/);
+    await server.run(`SYSTEM START MERGES ${server.table(name)}`);
+    await server.mergeAll(name);
+    assert.equal(await server.storedRows(name), 2);
+
+    assert.equal(await countUnder({ days: 60 }), 2);
+    await server.mergeAll(name);
+    assert.equal(await server.storedRows(name), 2);
+  });
+
+  it("applies to the events stored before it", async () => {
+    const logs = GetEventStream(declare(name, "forever"), workspace);
+    await logs.append([{ at: daysAgo(40) }, { at: daysAgo(1) }]);
+
+    await countUnder({ days: 30 });
+    await server.mergeAll(name);
+
+    assert.equal(await server.storedRows(name), 1);
+  });
+
+  it("deletes nothing when it is no number of days", async () => {
+    const logs = GetEventStream(declare(name, { days: 0 }), workspace);
+
+    await logs.append([{ at: daysAgo(1) }]);
+    await server.mergeAll(name);
+
+    assert.doesNotMatch(await server.createStatement(name), /TTL/);
+    assert.equal(await server.storedRows(name), 1);
+  });
+});
+
+describe("the daily pass", () => {
+  beforeEach(() => {
+    const start = globalThis.setTimeout;
+    mock.method(globalThis, "setTimeout", (task: () => void, ms?: number) =>
+      ms === undefined || ms < MS_PER_MINUTE
+        ? start(task, ms)
+        : start(task, (ms / MS_PER_HOUR) * HOUR_LASTS_MS),
+    );
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+  });
+
+  it("applies a retention read at runtime and one per workspace, again and again", async () => {
+    let days = 30;
+    const [short, unlimited] = [newWorkspace(), newWorkspace()];
+    const runtime = GetEventStream(
+      declare(newStreamName(), () => ({ days })),
+      short,
+    );
+    const perWorkspace = declare(newStreamName(), (tenantId) =>
+      tenantId === short ? { days: 7 } : "forever",
+    );
+    const logs = [
+      runtime,
+      GetEventStream(perWorkspace, unlimited),
+      GetEventStream(perWorkspace, short),
+    ];
+    for (const stream of logs) {
+      await stream.append([{ at: daysAgo(10) }, { at: daysAgo(1) }]);
+    }
+    const reach = async (expected: number[]) => {
+      const deadline = performance.now() + APPLIED_WITHIN_MS;
+      let counts: number[];
+      do {
+        await sleep(HOUR_LASTS_MS);
+        counts = await Promise.all(logs.map((stream) => stream.count()));
+      } while (
+        !isDeepStrictEqual(counts, expected) &&
+        performance.now() < deadline
+      );
+      assert.deepEqual(counts, expected);
+    };
+
+    const stop = applyRetentionDaily(() => Promise.resolve());
+    try {
+      await reach([2, 2, 1]);
+      days = 5;
+      await reach([1, 2, 1]);
+    } finally {
+      stop();
+    }
+  });
+});
