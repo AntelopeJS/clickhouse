@@ -272,17 +272,14 @@ export class SharedTurns<Change> {
    * once its change is finished.
    */
   async #forget(turn: Turn, id: string): Promise<void> {
-    const statement = new Statement();
-    const condition = [
-      ownRows(statement, turn.tenant, id),
-      "kind != 'lost'",
-      ...(id === turn.id ? [] : [turn.holds(statement)]),
-    ].join(" AND ");
-    await this.#connection.mutate(
-      this.#name,
-      `DELETE WHERE ${condition}`,
-      statement,
-    );
+    await this.#connection.mutate(this.#name, (statement) => {
+      const condition = [
+        ownRows(statement, turn.tenant, id),
+        "kind != 'lost'",
+        ...(id === turn.id ? [] : [turn.holds(statement)]),
+      ].join(" AND ");
+      return `DELETE WHERE ${condition}`;
+    });
   }
 }
 

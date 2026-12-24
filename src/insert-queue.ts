@@ -1,6 +1,10 @@
-import { ClickHouseError } from "@clickhouse/client";
-
 import type { Connection, NewRow } from "./connection";
+import {
+  isServerError,
+  sendTogether,
+  settleAll,
+  type SharedCall,
+} from "./shared-calls";
 
 /**
  * With one, the second of two calls made together would wait for two flushes.
@@ -11,9 +15,8 @@ const MAX_INSERTS = 2;
 /** Keeps the text of an insert far from the 512 MB that Node.js allows. */
 const MAX_ROWS_PER_INSERT = 1000;
 
-interface Call {
+interface Call extends SharedCall {
   rows: readonly NewRow[];
-  settle: (stored: Promise<void>) => void;
 }
 
 /**
@@ -60,21 +63,10 @@ export class InsertQueue {
       (await isServerError(stored)) &&
       (await this.#connection.takesInserts(this.#table))
     ) {
-      await this.#isolateRefused(calls);
+      await sendTogether(calls, (some) => this.#store(some, "alone"));
     } else {
       settleAll(calls, stored);
     }
-  }
-
-  async #isolateRefused(calls: readonly Call[]): Promise<void> {
-    const stored = this.#store(calls, "alone");
-    if (!(await isServerError(stored)) || calls.length === 1) {
-      settleAll(calls, stored);
-      return;
-    }
-    const half = Math.ceil(calls.length / 2);
-    await this.#isolateRefused(calls.slice(0, half));
-    await this.#isolateRefused(calls.slice(half));
   }
 
   async #store(
@@ -84,15 +76,4 @@ export class InsertQueue {
     const rows = calls.flatMap((call) => call.rows);
     await this.#connection.insert(this.#table, rows, flush);
   }
-}
-
-function isServerError(stored: Promise<void>): Promise<boolean> {
-  return stored.then(
-    () => false,
-    (failure: unknown) => failure instanceof ClickHouseError,
-  );
-}
-
-function settleAll(calls: readonly Call[], stored: Promise<void>): void {
-  for (const { settle } of calls) settle(stored);
 }

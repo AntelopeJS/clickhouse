@@ -45,8 +45,12 @@ const DEPTH_GROWTH = 4;
 
 export type DateRange = Omit<EventSelection, "filter">;
 
-/** SQL that is true for the rows to change, else 0 or `NULL`. */
-type RowFilter = (statement: Statement) => string;
+interface RowFilter {
+  /** SQL that is true for the rows to change, else 0 or `NULL`. */
+  sql: (statement: Statement) => string;
+  /** Whether it matches every copy of an event or none. */
+  isSameForCopies: boolean;
+}
 
 /**
  * The table of one stream. A row that repeats the workspace, the date and the
@@ -305,9 +309,10 @@ export class EventTable {
 
   async purgeWhere(
     range: DateRange,
-    filter: RowFilter,
+    sql: RowFilter["sql"],
     turn: Turn,
   ): Promise<void> {
+    const filter = { sql, isSameForCopies: false };
     await this.#change(range, filter, () => "DELETE", turn);
   }
 
@@ -338,29 +343,32 @@ export class EventTable {
     turn: Turn | undefined,
   ): Promise<void> {
     const probe = new Statement();
-    const [found] = await this.#connection.rows(
-      `SELECT 1 FROM ${this.#table} WHERE ${allOf([this.#whereKey(probe, range), ...(filter ? [filter(probe)] : [])])} LIMIT 1`,
+    const [found] = await this.#connection.check(
+      `SELECT 1 FROM ${this.#table} WHERE ${allOf([this.#whereKey(probe, range), ...(filter ? [filter.sql(probe)] : [])])} LIMIT 1`,
       probe,
     );
     if (!found) return;
-    const missed = filter ? await this.#copiesMissedBy(range, filter) : [];
-    const statement = new Statement();
-    const command = commandOf(statement);
-    const matches = [
-      filter?.(statement) ?? "1",
-      ...(missed.length > 0
-        ? [`${ID_COLUMN} IN ${statement.bind("Array(String)", missed)}`]
-        : []),
-    ].join(" OR ");
-    const where = [
-      this.#whereKey(statement, range),
-      `(${matches})`,
-      ...(turn ? [turn.holds(statement)] : []),
-    ].join(" AND ");
+    const missed =
+      filter && !filter.isSameForCopies
+        ? await this.#copiesMissedBy(range, filter)
+        : [];
     await this.#connection.mutate(
       this.#name,
-      `${command} WHERE ${where}`,
-      statement,
+      (statement) => {
+        const command = commandOf(statement);
+        const matches = [
+          filter?.sql(statement) ?? "1",
+          ...(missed.length > 0
+            ? [`${ID_COLUMN} IN ${statement.bind("Array(String)", missed)}`]
+            : []),
+        ].join(" OR ");
+        const where = [
+          this.#whereKey(statement, range),
+          `(${matches})`,
+          ...(turn ? [turn.holds(statement)] : []),
+        ].join(" AND ");
+        return `${command} WHERE ${where}`;
+      },
       () => {
         if (turn) turn.isTouched = true;
       },
@@ -370,12 +378,12 @@ export class EventTable {
   /** The events that match the filter and have a copy that does not. */
   async #copiesMissedBy(
     range: DateRange,
-    filter: RowFilter,
+    { sql }: RowFilter,
   ): Promise<string[]> {
     const statement = new Statement();
     const key = this.#whereKey(statement, range);
-    const matches = filter(statement);
-    const rows = await this.#connection.rows(
+    const matches = sql(statement);
+    const rows = await this.#connection.check(
       `SELECT DISTINCT ${ID_COLUMN} FROM ${this.#table}
       WHERE ${key} AND ${not(matches)} AND ${ID_COLUMN} IN (
         SELECT ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${key} AND ${matches}
@@ -434,9 +442,19 @@ export class EventTable {
   }
 
   #filterOf(selection: EventSelection): RowFilter | undefined {
-    return selection.filter.length > 0
-      ? (statement) => this.#whereFilter(statement, selection)
-      : undefined;
+    if (selection.filter.length === 0) return undefined;
+    return {
+      sql: (statement) => this.#whereFilter(statement, selection),
+      isSameForCopies: this.#areOnKey(selection.filter),
+    };
+  }
+
+  #areOnKey(conditions: readonly EventCondition[]): boolean {
+    return conditions.every((condition) => {
+      if ("any" in condition) return this.#areOnKey(condition.any);
+      if ("all" in condition) return this.#areOnKey(condition.all);
+      return [ID_COLUMN, this.#timeField].includes(condition.field);
+    });
   }
 
   #where(

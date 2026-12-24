@@ -154,7 +154,7 @@ A stream with a rollup also has a `page_views._turns` table, where the instances
 - `append` uses asynchronous inserts. It resolves when ClickHouse has written its events, after up to 200 ms, and rejects when it has not. Do not make a user wait for it.
 - Append each event when it happens: a module does not need to batch its own. The appends made while two inserts of a stream are on their way go together in the next one, so under load an `append` can wait for a second flush. When ClickHouse refuses the events of one call, that call alone rejects.
 - When the project stops, the module stores the appends it accepted before it closes. AntelopeJS gives the whole stop 10 seconds, so an `append` that has not resolved by then, because ClickHouse is slow or down, may be lost.
-- `purge` and `rewrite` are ClickHouse mutations. They resolve when reads return the new state. Each one rewrites the parts that hold a match, so prefer one call on many events to many calls on one.
+- `purge` and `rewrite` are ClickHouse mutations. They resolve when reads return the new state. Each mutation rewrites the parts that hold a match, so prefer one call on many events to many calls on one. [How they are sent](#purges-and-rewrites) says what many calls at once do.
 - Dates must fall between 1900 and 2299. An event with another date is refused.
 - Half an emoji, left where a text was cut, is stored as `U+FFFD`. An `_id` or a workspace id that holds one is refused.
 
@@ -166,6 +166,14 @@ A stream with a rollup also has a `page_views._turns` table, where the instances
 | ------------------ | --------- | ------------------ |
 | One                | 60 ms     | 235 ms             |
 | Ten                | 350 ms    | 2,100 ms           |
+
+### Purges and rewrites
+
+**An instance sends one mutation at a time to each table.** The purges, rewrites and expiries that come meanwhile go together in the next `ALTER TABLE`, a few hundred of them at most. When ClickHouse refuses one, that call alone rejects. When a mutation fails after ClickHouse accepted it, every call in it rejects.
+
+**ClickHouse 26.3 and 26.8 can skip a mutation and report it done** when another one is sent at the same moment ([ClickHouse#124167](https://github.com/ClickHouse/ClickHouse/pull/124167), fixed in 26.10). Several instances can send at the same moment. So after each `ALTER TABLE`, the module lists the mutations of the table, and sends its own again when a newer one is there. The newest is never skipped. The instances wait for no lock, so one that dies holds up no other.
+
+The module sees every mutation of a table, your own included, but it only repeats its own. **Do not run an `ALTER TABLE ... UPDATE` or `DELETE` of your own while the project runs**: before 26.10, yours could be the one skipped.
 
 ### Retention
 
