@@ -211,7 +211,7 @@ After a `rewrite` or a `purge`, no read and no later merge brings the old values
 
 <!-- antelopejs-docs-node:start -->
 
-This package requires Node.js `>=22`.
+This package requires Node.js `>=24`.
 <!-- antelopejs-docs-node:end -->
 
 CI runs the whole test suite, with the conformance suite of the interface, on **ClickHouse 26.3 LTS, 26.8 LTS and 26.12**, each as a single server. Replicated tables and ClickHouse Cloud are not tested.
