@@ -22,7 +22,7 @@ jobs:
   ci:
     uses: AntelopeJS/.github/.github/workflows/ci-node.yml@v2
     with:
-      node-versions: "[22, 24]"
+      node-versions: "[24]"
       docs-files: |
         README.md
       renovate-sync: false
