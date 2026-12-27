@@ -9,6 +9,7 @@ import {
   WorkspaceEvent,
 } from "@antelopejs/interface-event-store";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { at, newStreamName, newWorkspace, Server } from "./helpers/server";
@@ -85,6 +86,28 @@ describe("erasing events that have copies", () => {
 
     assert.deepEqual(await everyEvent(), [BOB]);
     await server.mergeAll(name);
+    assert.deepEqual(await everyEvent(), [BOB]);
+  });
+
+  it("leaves an event of another date under the same id alone", async () => {
+    const later = { ...BOB, _id: ADA._id, at: at("03:00:00") };
+    await accesses.append([later]);
+
+    await accesses.rewrite({ filter: isAda, set: { member: "erased" } });
+    const erased = { ...ADA, member: "erased" };
+    assert.deepEqual(await everyEvent(), [later, BOB, erased]);
+
+    await accesses.purge({ filter: isAda });
+    assert.deepEqual(await everyEvent(), [later, BOB]);
+  });
+
+  it("purges thousands of events that have a copy the filter does not match", async () => {
+    const ids = Array.from({ length: 5000 }, () => randomUUID());
+    await accesses.append(ids.map((_id) => ({ ...ADA, _id })));
+    await accesses.append(ids.map((_id) => ({ ...BOB, _id, at: ADA.at })));
+
+    await accesses.purge({ filter: isAda });
+
     assert.deepEqual(await everyEvent(), [BOB]);
   });
 
