@@ -2,6 +2,7 @@ import {
   EventField,
   type EventPartition,
   type EventRetention,
+  type EventRollupDefinition,
   type EventStreamDefinition,
   type EventStoreProvider,
   Filterable,
@@ -279,10 +280,11 @@ describe("figures that several instances store at once", () => {
   });
 });
 
+const ada = [{ field: "route", op: "eq", value: "/a" }] as const;
+
 describe("an erasure while other instances run", () => {
   useInstances();
 
-  const ada = [{ field: "route", op: "eq", value: "/a" }] as const;
   const erased = { route: "/erased" };
   const WITHOUT_ADA = [B, { ...A, ...erased }, { ...RECENT, ...erased }];
 
@@ -381,6 +383,120 @@ describe("an erasure while other instances run", () => {
       { start: daysAgo(50), ...erased, calls: 1, averageMs: null },
       { start: daysAgo(5), ...erased, calls: 1, averageMs: null },
     ]);
+  });
+});
+
+describe("an instance of the version before, during a deploy", () => {
+  useInstances();
+
+  const HALF_DAY = MS_PER_DAY / 2;
+  let declared: EventStreamDefinition;
+  let partition: EventPartition;
+
+  beforeEach(async () => {
+    declared = { ...(await declaredNow()), name: newStreamName() };
+    partition = { stream: declared.name, tenantId };
+  });
+
+  const figuresByRoute = ({ provider }: Instance) =>
+    provider.readRollup(
+      { ...partition, rollup: "route_days", filter: [] },
+      { groupBy: ["route"], order: [{ field: "route", direction: "asc" }] },
+    );
+
+  it("stores no figure of a day before the whole day expired", async () => {
+    const older = await start({ ...declared, rollups: undefined });
+    const newer = await start(declared);
+    const noon = new Date(daysAgo(50).getTime() + HALF_DAY);
+    await newer.provider.append(partition, [
+      { _id: "morning", at: daysAgo(50), route: "/a", ms: 10 },
+      { _id: "evening", at: noon, route: "/a", ms: 30 },
+    ]);
+    const whole = [{ route: "/a", calls: 2, averageMs: 20 }];
+
+    await older.provider.expireEvents(partition, noon);
+    assert.deepEqual(await figuresByRoute(newer), whole);
+
+    await expireOn(newer.provider, partition);
+    assert.deepEqual(await figuresByRoute(newer), whole);
+    assert.equal(await newer.provider.count({ ...partition, filter: [] }), 0);
+  });
+
+  it("finishes an erasure in a field it does not know", async () => {
+    const older = await start(declared);
+    const newer = await start({
+      ...declared,
+      fields: {
+        ...declared.fields,
+        member: { type: "string", filterable: true },
+      },
+    });
+    await newer.provider.append(partition, [
+      { _id: "1", at: daysAgo(5), route: "/a", member: "Ada" },
+    ]);
+    const { promise: isHalfWay, resolve } = Promise.withResolvers<void>();
+    mock.method(newer.connection, "mutate", async () => {
+      resolve();
+      await new Promise(() => undefined);
+    });
+    void newer.provider.rewrite(
+      { ...partition, filter: [] },
+      { member: "erased" },
+    );
+    await isHalfWay;
+
+    await server.ageTurns(declared.name);
+    await older.provider.rewrite(
+      { ...partition, filter: [...ada] },
+      { route: "/b" },
+    );
+
+    const members = await server.rows(
+      `SELECT route, member FROM ${server.table(declared.name)} FINAL`,
+    );
+    assert.deepEqual(members, [["/b", "erased"]]);
+    assert.equal(await server.changesWrittenDown(declared.name), 0);
+  });
+
+  it("counts by a date once another version changed the stream", async () => {
+    const due = daysAgo(30);
+    const rollup = {
+      everyMs: MS_PER_DAY,
+      groups: { route: "route" },
+      retention: "forever",
+    } as const;
+    const route_days: EventRollupDefinition<[]> = {
+      ...rollup,
+      figures: {
+        calls: {
+          op: "count",
+          where: [
+            { any: [{ field: "due", op: "eq", value: due }] },
+            { field: "due", op: "in", value: [due] },
+            { field: "due", op: "lte", value: due },
+          ],
+        },
+      },
+    };
+    const copy_days: EventRollupDefinition<[]> = {
+      ...rollup,
+      figures: { calls: { op: "count" } },
+    };
+    const dated: EventStreamDefinition = {
+      ...declared,
+      fields: { ...declared.fields, due: { type: "date", filterable: true } },
+    };
+    const older = await start({ ...dated, rollups: { route_days } });
+    const newer = await start({ ...dated, rollups: { route_days, copy_days } });
+    await newer.provider.append(partition, [
+      { _id: "1", at: daysAgo(50), route: "/a", due },
+      { _id: "2", at: daysAgo(50), route: "/a", due: daysAgo(31) },
+    ]);
+
+    await expireOn(older.provider, partition);
+
+    assert.deepEqual(await figuresByRoute(newer), [{ route: "/a", calls: 1 }]);
+    assert.equal(await newer.provider.count({ ...partition, filter: [] }), 0);
   });
 });
 

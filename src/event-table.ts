@@ -64,6 +64,8 @@ export class EventTable {
   readonly #timeField: string;
   readonly #table: string;
   readonly #time: string;
+  /** SQL for the date and the `_id` of an event, which only its copies share. */
+  readonly #event: string;
   readonly types: FieldTypes;
 
   constructor(connection: Connection, schema: EventStreamSchema) {
@@ -79,6 +81,7 @@ export class EventTable {
     ]);
     this.#table = connection.table(schema.name);
     this.#time = columnOf(schema.timeField);
+    this.#event = `concat(toString(${selected("date", this.#time)}), ' ', ${ID_COLUMN})`;
   }
 
   async append(
@@ -358,9 +361,9 @@ export class EventTable {
         const command = commandOf(statement);
         const matches = [
           filter?.sql(statement) ?? "1",
-          ...(missed.length > 0
-            ? [`${ID_COLUMN} IN ${statement.bind("Array(String)", missed)}`]
-            : []),
+          ...statement
+            .bindLists("String", missed)
+            .map((events) => `${this.#event} IN ${events}`),
         ].join(" OR ");
         const where = [
           this.#whereKey(statement, range),
@@ -384,13 +387,13 @@ export class EventTable {
     const key = this.#whereKey(statement, range);
     const matches = sql(statement);
     const rows = await this.#connection.check(
-      `SELECT DISTINCT ${ID_COLUMN} FROM ${this.#table}
-      WHERE ${key} AND ${not(matches)} AND ${ID_COLUMN} IN (
-        SELECT ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${key} AND ${matches}
+      `SELECT DISTINCT ${this.#event} FROM ${this.#table}
+      WHERE ${key} AND ${not(matches)} AND (${this.#time}, ${ID_COLUMN}) IN (
+        SELECT ${this.#time}, ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${key} AND ${matches}
       )`,
       statement,
     );
-    return rows.map(([id]) => String(id));
+    return rows.map(([event]) => String(event));
   }
 
   async oldest(range: DateRange): Promise<Date | undefined> {

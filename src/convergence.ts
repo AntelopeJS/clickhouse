@@ -1,6 +1,7 @@
 import type { ClickHouseSettings } from "@clickhouse/client";
 import {
   CheckStreamEvolution,
+  type EventCondition,
   type EventFieldSchema,
   type EventRetention,
   type EventStreamDefinition,
@@ -80,6 +81,33 @@ function commentOf({
   return COMMENTS.write({ name, scope, timeField, fields, rollups });
 }
 
+type Fields = EventStreamSchema["fields"];
+
+/** A condition read from a comment, where JSON made a text of each date. */
+function withDates(condition: EventCondition, fields: Fields): EventCondition {
+  const nested = (each: EventCondition) => withDates(each, fields);
+  if ("any" in condition) return { any: condition.any.map(nested) };
+  if ("all" in condition) return { all: condition.all.map(nested) };
+  const { field, op, value } = condition;
+  if (value === null || fields[field]?.type !== "date") return condition;
+  if (op === "contains" || op === "notContains") return condition;
+  return op === "in"
+    ? { field, op, value: value.map((date) => new Date(String(date))) }
+    : { field, op, value: new Date(String(value)) };
+}
+
+function schemaIn(comment: string): EventStreamSchema {
+  const schema = COMMENTS.read(comment);
+  for (const { figures } of Object.values(schema.rollups ?? {})) {
+    for (const [name, figure] of Object.entries(figures)) {
+      if (figure.op !== "count" || !figure.where) continue;
+      const where = figure.where.map((each) => withDates(each, schema.fields));
+      figures[name] = { ...figure, where };
+    }
+  }
+  return schema;
+}
+
 async function create(
   connection: Connection,
   schema: EventStreamSchema,
@@ -126,7 +154,7 @@ export async function storedTableOf(
       `ClickHouse already has a table ${name} that is not an event stream`,
     );
   }
-  return { schema: COMMENTS.read(comment), ttlSeconds: Number(row[1]) };
+  return { schema: schemaIn(comment), ttlSeconds: Number(row[1]) };
 }
 
 /**

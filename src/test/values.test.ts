@@ -8,6 +8,7 @@ import {
   WorkspaceEvent,
 } from "@antelopejs/interface-event-store";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 import { newStreamName, newWorkspace, Server } from "./helpers/server";
 
@@ -112,6 +113,66 @@ describe("text", () => {
       await assert.rejects(workspace.append([{ at }]), TypeError);
       await assert.rejects(workspace.count(), TypeError);
     }
+  });
+});
+
+describe("a filter longer than one parameter of ClickHouse", () => {
+  it("finds, rewrites and purges thousands of ids", async () => {
+    const requests = newLog();
+    const ids = Array.from({ length: 5000 }, () => randomUUID());
+    await requests.append(
+      [...ids, "other"].map((_id) => ({ _id, at: new Date(0), uri: "/old" })),
+    );
+    const known = [{ field: "_id", op: "in", value: ids }] as const;
+
+    assert.equal(await requests.count({ filter: known }), ids.length);
+    await requests.rewrite({ filter: known, set: { uri: "/new" } });
+
+    const { events } = await requests.read({
+      filter: [{ field: "uri", op: "ne", value: "/new" }],
+      limit: 10,
+    });
+    assert.deepEqual(
+      events.map(({ _id }) => _id),
+      ["other"],
+    );
+    await requests.purge({ filter: known });
+    assert.equal(await requests.count(), 1);
+  });
+
+  it("finds and rewrites one long text", async () => {
+    const requests = newLog();
+    const long = `a${"🦌\\'\t".repeat(50_000)}`;
+    await requests.append([
+      { _id: "long", at: new Date(0), uri: long },
+      { _id: "short", at: new Date(0), uri: "/short" },
+    ]);
+    const idsWhere = async (
+      condition:
+        | { op: "eq" | "contains"; value: string }
+        | { op: "in"; value: string[] },
+    ) => {
+      const { events } = await requests.read({
+        filter: [{ field: "uri", ...condition }],
+        fields: ["_id"],
+        limit: 10,
+      });
+      return events.map(({ _id }) => _id);
+    };
+
+    assert.deepEqual(await idsWhere({ op: "eq", value: long }), ["long"]);
+    assert.deepEqual(await idsWhere({ op: "contains", value: long }), ["long"]);
+    assert.deepEqual(await idsWhere({ op: "in", value: [long, "/short"] }), [
+      "short",
+      "long",
+    ]);
+    await requests.rewrite({
+      filter: [{ field: "_id", op: "eq", value: "short" }],
+      set: { uri: `${long}!` },
+    });
+    assert.deepEqual(await idsWhere({ op: "eq", value: `${long}!` }), [
+      "short",
+    ]);
   });
 });
 

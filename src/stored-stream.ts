@@ -92,8 +92,8 @@ export class StoredStream {
   }
 
   /**
-   * The stream with the rollups it has now. During a deploy, an instance of the
-   * new version can declare one, or a figure more, that this one does not know.
+   * The stream with the fields and the rollups it has now. During a deploy, an
+   * instance of the new version can declare some that this one does not know.
    * The calls made before a look starts share it.
    */
   #latest(): Promise<StoredStream> {
@@ -105,11 +105,11 @@ export class StoredStream {
   }
 
   async #look(): Promise<StoredStream> {
-    const { name, rollups } = this.#schema;
+    const { name } = this.#schema;
     const stored = await storedTableOf(this.#connection, name);
     if (!stored) throw new Error(`The table of event stream ${name} is gone`);
     const { schema } = stored;
-    if (JSON.stringify(schema.rollups) === JSON.stringify(rollups)) return this;
+    if (JSON.stringify(schema) === JSON.stringify(this.#schema)) return this;
     const gained = Object.keys(schema.rollups ?? {}).filter(
       (rollup) => !this.#rollups.has(rollup),
     );
@@ -264,14 +264,19 @@ export class StoredStream {
    * Deletes the events before a date once a kept row holds their figures. The
    * delete names the events that a kept row covers, so one that arrives in
    * between stays, and the next call keeps its figures.
+   *
+   * An instance that does not declare a rollup may pass a date inside one of its
+   * buckets. The whole bucket then stays, or its row would hold a part of it.
    */
   async #expire(
     partition: EventPartition,
-    to: Date,
+    before: Date,
     turn: Turn,
   ): Promise<void> {
-    const expired = { ...partition, to };
     const rollups = this.#declared.map((name) => this.rollup(name));
+    const everyMs = Math.max(1, ...rollups.map((rollup) => rollup.everyMs));
+    const to = new Date(Math.floor(before.getTime() / everyMs) * everyMs);
+    const expired = { ...partition, to };
     if (rollups.length === 0) {
       await this.events.purge({ ...expired, filter: [] }, turn);
       return;
