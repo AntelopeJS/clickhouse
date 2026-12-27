@@ -264,14 +264,19 @@ export class StoredStream {
    * Deletes the events before a date once a kept row holds their figures. The
    * delete names the events that a kept row covers, so one that arrives in
    * between stays, and the next call keeps its figures.
+   *
+   * An instance that does not declare a rollup may pass a date inside one of its
+   * buckets. The whole bucket then stays, or its row would hold a part of it.
    */
   async #expire(
     partition: EventPartition,
-    to: Date,
+    before: Date,
     turn: Turn,
   ): Promise<void> {
-    const expired = { ...partition, to };
     const rollups = this.#declared.map((name) => this.rollup(name));
+    const everyMs = Math.max(1, ...rollups.map((rollup) => rollup.everyMs));
+    const to = new Date(Math.floor(before.getTime() / everyMs) * everyMs);
+    const expired = { ...partition, to };
     if (rollups.length === 0) {
       await this.events.purge({ ...expired, filter: [] }, turn);
       return;

@@ -279,10 +279,11 @@ describe("figures that several instances store at once", () => {
   });
 });
 
+const ada = [{ field: "route", op: "eq", value: "/a" }] as const;
+
 describe("an erasure while other instances run", () => {
   useInstances();
 
-  const ada = [{ field: "route", op: "eq", value: "/a" }] as const;
   const erased = { route: "/erased" };
   const WITHOUT_ADA = [B, { ...A, ...erased }, { ...RECENT, ...erased }];
 
@@ -381,6 +382,43 @@ describe("an erasure while other instances run", () => {
       { start: daysAgo(50), ...erased, calls: 1, averageMs: null },
       { start: daysAgo(5), ...erased, calls: 1, averageMs: null },
     ]);
+  });
+});
+
+describe("an instance of the version before, during a deploy", () => {
+  useInstances();
+
+  const HALF_DAY = MS_PER_DAY / 2;
+  let declared: EventStreamDefinition;
+  let partition: EventPartition;
+
+  beforeEach(async () => {
+    declared = { ...(await declaredNow()), name: newStreamName() };
+    partition = { stream: declared.name, tenantId };
+  });
+
+  const figuresByRoute = ({ provider }: Instance) =>
+    provider.readRollup(
+      { ...partition, rollup: "route_days", filter: [] },
+      { groupBy: ["route"], order: [{ field: "route", direction: "asc" }] },
+    );
+
+  it("stores no figure of a day before the whole day expired", async () => {
+    const older = await start({ ...declared, rollups: undefined });
+    const newer = await start(declared);
+    const noon = new Date(daysAgo(50).getTime() + HALF_DAY);
+    await newer.provider.append(partition, [
+      { _id: "morning", at: daysAgo(50), route: "/a", ms: 10 },
+      { _id: "evening", at: noon, route: "/a", ms: 30 },
+    ]);
+    const whole = [{ route: "/a", calls: 2, averageMs: 20 }];
+
+    await older.provider.expireEvents(partition, noon);
+    assert.deepEqual(await figuresByRoute(newer), whole);
+
+    await expireOn(newer.provider, partition);
+    assert.deepEqual(await figuresByRoute(newer), whole);
+    assert.equal(await newer.provider.count({ ...partition, filter: [] }), 0);
   });
 });
 

@@ -149,6 +149,10 @@ export class RollupTable {
     return new RollupTable(connection, events, rollup, kept);
   }
 
+  get everyMs(): number {
+    return this.#rollup.everyMs;
+  }
+
   async read(
     { filter, ...range }: EventRollupSelection,
     { groupBy, order, limit }: EventRollupRequest,
