@@ -420,6 +420,42 @@ describe("an instance of the version before, during a deploy", () => {
     assert.deepEqual(await figuresByRoute(newer), whole);
     assert.equal(await newer.provider.count({ ...partition, filter: [] }), 0);
   });
+
+  it("finishes an erasure in a field it does not know", async () => {
+    const older = await start(declared);
+    const newer = await start({
+      ...declared,
+      fields: {
+        ...declared.fields,
+        member: { type: "string", filterable: true },
+      },
+    });
+    await newer.provider.append(partition, [
+      { _id: "1", at: daysAgo(5), route: "/a", member: "Ada" },
+    ]);
+    const { promise: isHalfWay, resolve } = Promise.withResolvers<void>();
+    mock.method(newer.connection, "mutate", async () => {
+      resolve();
+      await new Promise(() => undefined);
+    });
+    void newer.provider.rewrite(
+      { ...partition, filter: [] },
+      { member: "erased" },
+    );
+    await isHalfWay;
+
+    await server.ageTurns(declared.name);
+    await older.provider.rewrite(
+      { ...partition, filter: [...ada] },
+      { route: "/b" },
+    );
+
+    const members = await server.rows(
+      `SELECT route, member FROM ${server.table(declared.name)} FINAL`,
+    );
+    assert.deepEqual(members, [["/b", "erased"]]);
+    assert.equal(await server.changesWrittenDown(declared.name), 0);
+  });
 });
 
 describe("the rows of a rollup", () => {

@@ -92,8 +92,8 @@ export class StoredStream {
   }
 
   /**
-   * The stream with the rollups it has now. During a deploy, an instance of the
-   * new version can declare one, or a figure more, that this one does not know.
+   * The stream with the fields and the rollups it has now. During a deploy, an
+   * instance of the new version can declare some that this one does not know.
    * The calls made before a look starts share it.
    */
   #latest(): Promise<StoredStream> {
@@ -105,11 +105,11 @@ export class StoredStream {
   }
 
   async #look(): Promise<StoredStream> {
-    const { name, rollups } = this.#schema;
+    const { name } = this.#schema;
     const stored = await storedTableOf(this.#connection, name);
     if (!stored) throw new Error(`The table of event stream ${name} is gone`);
     const { schema } = stored;
-    if (JSON.stringify(schema.rollups) === JSON.stringify(rollups)) return this;
+    if (JSON.stringify(schema) === JSON.stringify(this.#schema)) return this;
     const gained = Object.keys(schema.rollups ?? {}).filter(
       (rollup) => !this.#rollups.has(rollup),
     );
