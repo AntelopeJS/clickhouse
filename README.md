@@ -205,7 +205,12 @@ What to know before you declare one:
 
 ### Erasing a person
 
-After a `rewrite` or a `purge`, no read and no later merge brings the old values back. ClickHouse keeps the text of recent queries, filters included, in `system.query_log`, and the old files of a table for about eight minutes. Set a time to live on `system.query_log` when your filters name people.
+After a `rewrite` or a `purge`, no read and no later merge brings the old values back. ClickHouse keeps the old files of a table for about eight minutes.
+
+**ClickHouse also keeps the text of the statements, filters included.** To leave no name there, filter on `_id`. When your filters name people:
+
+- Set a time to live on `system.query_log` and `system.text_log`.
+- Know that `system.mutations` lists the last 100 purges and rewrites of each table, however old they are. The table setting `finished_mutations_to_keep` changes that number.
 
 ## Requirements
 
