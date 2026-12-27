@@ -78,9 +78,10 @@ function isOneOf(
 ): string {
   const byType = Map.groupBy(values, scalarTypeOf);
   return anyOf(
-    [...byType].map(
-      ([type, sameType]) =>
-        `${source.as(type)} IN ${statement.bind(`Array(${SQL_TYPES[type]})`, sameType.map(operandOf))}`,
+    [...byType].flatMap(([type, sameType]) =>
+      statement
+        .bindLists(SQL_TYPES[type], sameType.map(operandOf))
+        .map((list) => `${source.as(type)} IN ${list}`),
     ),
   );
 }
