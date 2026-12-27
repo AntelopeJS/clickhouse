@@ -2,6 +2,7 @@ import {
   EventField,
   type EventPartition,
   type EventRetention,
+  type EventRollupDefinition,
   type EventStreamDefinition,
   type EventStoreProvider,
   Filterable,
@@ -455,6 +456,47 @@ describe("an instance of the version before, during a deploy", () => {
     );
     assert.deepEqual(members, [["/b", "erased"]]);
     assert.equal(await server.changesWrittenDown(declared.name), 0);
+  });
+
+  it("counts by a date once another version changed the stream", async () => {
+    const due = daysAgo(30);
+    const rollup = {
+      everyMs: MS_PER_DAY,
+      groups: { route: "route" },
+      retention: "forever",
+    } as const;
+    const route_days: EventRollupDefinition<[]> = {
+      ...rollup,
+      figures: {
+        calls: {
+          op: "count",
+          where: [
+            { any: [{ field: "due", op: "eq", value: due }] },
+            { field: "due", op: "in", value: [due] },
+            { field: "due", op: "lte", value: due },
+          ],
+        },
+      },
+    };
+    const copy_days: EventRollupDefinition<[]> = {
+      ...rollup,
+      figures: { calls: { op: "count" } },
+    };
+    const dated: EventStreamDefinition = {
+      ...declared,
+      fields: { ...declared.fields, due: { type: "date", filterable: true } },
+    };
+    const older = await start({ ...dated, rollups: { route_days } });
+    const newer = await start({ ...dated, rollups: { route_days, copy_days } });
+    await newer.provider.append(partition, [
+      { _id: "1", at: daysAgo(50), route: "/a", due },
+      { _id: "2", at: daysAgo(50), route: "/a", due: daysAgo(31) },
+    ]);
+
+    await expireOn(older.provider, partition);
+
+    assert.deepEqual(await figuresByRoute(newer), [{ route: "/a", calls: 1 }]);
+    assert.equal(await newer.provider.count({ ...partition, filter: [] }), 0);
   });
 });
 
