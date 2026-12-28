@@ -1,6 +1,6 @@
 {
   "name": "@antelopejs/clickhouse",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ClickHouse provider of the AntelopeJS event store: logs and event data in columnar tables, away from the main database",
   "keywords": [
     "antelopejs",
