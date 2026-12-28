@@ -1,8 +1,10 @@
 import {
   EventField,
   Filterable,
+  GetEventRollup,
   GetEventStream,
   internal,
+  RegisterEventRollup,
   RegisterEventStream,
   TimeField,
   WorkspaceEvent,
@@ -253,6 +255,34 @@ describe("dates", () => {
       ],
       [1, 1, 0, 1],
     );
+  });
+});
+
+describe("numbers that add up to infinity", () => {
+  it("count as 0 in the average of a rollup, and leave it a number", async () => {
+    const [stream, tenantId] = [newStreamName(), newWorkspace()];
+    @RegisterEventStream(stream, { retention: "forever" })
+    class Payment extends WorkspaceEvent {
+      @TimeField() declare at: Date;
+      @EventField("number") declare amount: number;
+    }
+    const days = RegisterEventRollup(Payment, "days", {
+      every: "day",
+      groupBy: {},
+      figures: { average: { avg: "amount" } },
+      retention: "forever",
+    });
+    const [first, second] = [new Date("2026-01-01"), new Date("2026-01-02")];
+    await GetEventStream(Payment, tenantId).append([
+      { at: first, amount: Number.MAX_VALUE },
+      { at: first, amount: Number.MAX_VALUE },
+      { at: second, amount: 30 },
+    ]);
+    const read = () => GetEventRollup(days, tenantId).read({ groupBy: [] });
+    assert.deepEqual(await read(), [{ average: 10 }]);
+
+    await internal.expireEvents({ stream, tenantId }, second);
+    assert.deepEqual(await read(), [{ average: 10 }]);
   });
 });
 
