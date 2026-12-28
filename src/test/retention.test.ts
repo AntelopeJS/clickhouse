@@ -1,8 +1,10 @@
 import {
   type EventRetention,
   type EventStreamOptions,
+  GetEventRollup,
   GetEventStream,
   internal,
+  RegisterEventRollup,
   RegisterEventStream,
   TimeField,
   WorkspaceEvent,
@@ -13,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { applyRetentionDaily } from "../daily-retention";
-import { newStreamName, newWorkspace, Server } from "./helpers/server";
+import { at, newStreamName, newWorkspace, Server } from "./helpers/server";
 
 const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 60 * MS_PER_MINUTE;
@@ -124,6 +126,36 @@ describe("a fixed retention", () => {
 
     assert.doesNotMatch(await server.createStatement(name), /TTL/);
     assert.equal(await server.storedRows(name), 1);
+  });
+
+  it("takes a turn only where a row of a rollup expired", async () => {
+    const declared = RegisterEventRollup(declare(name, "forever"), "days", {
+      every: "day",
+      groupBy: {},
+      figures: { logs: "count" },
+      retention: "forever",
+    });
+    const days = GetEventRollup(declared, workspace);
+    const row = { start: at("00:00:00"), logs: 7 };
+    await days.restore([row]);
+    const purgeBefore = (to: Date) =>
+      internal.purgeKeptRows({
+        stream: name,
+        tenantId: workspace,
+        rollup: "days",
+        to,
+        filter: [],
+      });
+    const claims = () => server.inserts(`${name}._turns`);
+    const claimsBefore = await claims();
+
+    await purgeBefore(at("00:00:00"));
+    assert.equal(await claims(), claimsBefore);
+    assert.deepEqual(await days.read(), [row]);
+
+    await purgeBefore(at("01:00:00"));
+    assert.notEqual(await claims(), claimsBefore);
+    assert.deepEqual(await days.read(), []);
   });
 });
 

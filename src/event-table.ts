@@ -305,6 +305,11 @@ export class EventTable {
     return scalarOutput(as, "number", sql);
   }
 
+  /** Whether a purge of the selection would delete something now. */
+  matches(selection: EventSelection): Promise<boolean> {
+    return this.#isMatched(selection, this.#filterOf(selection));
+  }
+
   async purge(selection: EventSelection, turn?: Turn): Promise<void> {
     const filter = this.#filterOf(selection);
     await this.#change(selection, filter, () => "DELETE", turn);
@@ -335,6 +340,18 @@ export class EventTable {
     await this.#change(selection, this.#filterOf(selection), commandOf, turn);
   }
 
+  async #isMatched(
+    range: DateRange,
+    filter: RowFilter | undefined,
+  ): Promise<boolean> {
+    const probe = new Statement();
+    const [found] = await this.#connection.check(
+      `SELECT 1 FROM ${this.#table} WHERE ${allOf([this.#whereKey(probe, range), ...(filter ? [filter.sql(probe)] : [])])} LIMIT 1`,
+      probe,
+    );
+    return Boolean(found);
+  }
+
   /**
    * Changes every copy of the matching events. When copies differ, reads show
    * one and the filter may miss the others, which would then take its place.
@@ -345,12 +362,7 @@ export class EventTable {
     commandOf: (statement: Statement) => string,
     turn: Turn | undefined,
   ): Promise<void> {
-    const probe = new Statement();
-    const [found] = await this.#connection.check(
-      `SELECT 1 FROM ${this.#table} WHERE ${allOf([this.#whereKey(probe, range), ...(filter ? [filter.sql(probe)] : [])])} LIMIT 1`,
-      probe,
-    );
-    if (!found) return;
+    if (!(await this.#isMatched(range, filter))) return;
     const missed =
       filter && !filter.isSameForCopies
         ? await this.#copiesMissedBy(range, filter)
