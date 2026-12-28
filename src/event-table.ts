@@ -124,7 +124,8 @@ export class EventTable {
   /**
    * Reads a page with no filter and no offset in one statement. Every copy of
    * an event has its key, so rows within reach always leave an event to return,
-   * and an empty result is an empty page.
+   * and an empty result is an empty page. That takes one snapshot for both reads
+   * of the table: a purge between them could remove all the rows within reach.
    */
   async #firstPage(
     selection: EventSelection,
@@ -139,6 +140,7 @@ export class EventTable {
         SELECT ${columns}, _reach.1 FROM ${this.#table} FINAL
         WHERE ${this.#time} ${within} _reach.2 AND ${this.#pageSql(statement, selection, page).found}`,
         statement,
+        { enable_shared_storage_snapshot_in_query: 1 },
       );
       const isWhole =
         rows.length === 0 ||
