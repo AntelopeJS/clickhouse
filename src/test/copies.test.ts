@@ -3,6 +3,7 @@ import {
   type EventStream,
   Filterable,
   GetEventStream,
+  internal,
   ProjectEvent,
   RegisterEventStream,
   TimeField,
@@ -48,7 +49,10 @@ describe("copies of an event that no merge dropped yet", () => {
     );
   });
 
-  after(() => server.close());
+  after(async () => {
+    internal.streams.unregister(NAME);
+    await server.close();
+  });
 
   const idsOf = (events: { _id: string }[]) => events.map(({ _id }) => _id);
 
@@ -114,7 +118,10 @@ describe("an event sent again under its id and date with other values", () => {
     server = await Server.connect();
   });
 
-  after(() => server.close());
+  after(async () => {
+    internal.streams.unregister(name);
+    await server.close();
+  });
 
   it("keeps the first values, before the merge and after", async () => {
     const jobs = GetEventStream(Job);

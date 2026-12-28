@@ -3,6 +3,7 @@ import {
   type EventStream,
   Filterable,
   GetEventStream,
+  internal,
   PurgeWorkspace,
   RegisterEventStream,
   TimeField,
@@ -58,6 +59,8 @@ describe("erasing events that have copies", () => {
     await accesses.append([ADA, BOB]);
     await server.keepCopiesApart(name);
   });
+
+  afterEach(() => internal.streams.unregister(name));
 
   const mentionsOfAda = async () => {
     const [[count]] = await server.rows(
