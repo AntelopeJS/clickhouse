@@ -82,6 +82,16 @@ describe("one million events", () => {
     assert.equal(events[0]._id, "999993");
     assert.ok(rows < EVENTS / WORKSPACES, `the page read ${rows} rows`);
   });
+
+  it("reads each page without a filter in one statement", async () => {
+    const before = await server.selects(NAME);
+
+    const newest = await views.read({ limit: 50 });
+    const second = await views.read({ limit: 50, after: newest.next });
+
+    assert.equal((await server.selects(NAME)) - before, 2);
+    assert.equal(second.events[0]._id, "999493");
+  });
 });
 
 describe("one million events of the whole project", () => {

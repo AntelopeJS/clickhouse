@@ -34,7 +34,7 @@ import {
   not,
   sourceAt,
 } from "./conditions";
-import type { Connection } from "./connection";
+import type { Connection, Row } from "./connection";
 import { InsertQueue } from "./insert-queue";
 import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
 import { pickedFrom } from "./picked";
@@ -109,6 +109,9 @@ export class EventTable {
     if (page.sort.field !== this.#timeField) {
       return this.#page(selection, page);
     }
+    if (selection.filter.length === 0 && page.offset === 0) {
+      return this.#firstPage(selection, page);
+    }
     for (let depth = page.offset + page.limit; ; depth *= DEPTH_GROWTH) {
       const reach = await this.#reach(selection, page, depth);
       if (!reach.within) return [];
@@ -119,42 +122,92 @@ export class EventTable {
   }
 
   /**
-   * Narrows a selection to what the first `depth` rows in time order span.
-   * ClickHouse reads them without `FINAL`, straight from the sort key, and
-   * stops there, where `FINAL` would read the whole selection.
+   * Reads a page with no filter and no offset in one statement. Every copy of
+   * an event has its key, so rows within reach always leave an event to return,
+   * and an empty result is an empty page.
    */
+  async #firstPage(
+    selection: EventSelection,
+    page: EventPageRequest,
+  ): Promise<StoredEvent[]> {
+    const { columns, eventOf } = this.#eventOutput(page.fields);
+    const within = page.sort.direction === "asc" ? "<=" : ">=";
+    for (let depth = page.limit; ; depth *= DEPTH_GROWTH) {
+      const statement = new Statement();
+      const rows = await this.#connection.rows(
+        `WITH (${this.#reachSql(statement, selection, page, depth)}) AS _reach
+        SELECT ${columns}, _reach.1 FROM ${this.#table} FINAL
+        WHERE ${this.#time} ${within} _reach.2 AND ${this.#pageSql(statement, selection, page).found}`,
+        statement,
+      );
+      const isWhole =
+        rows.length === 0 ||
+        rows.length === page.limit ||
+        Number(rows[0].at(-1)) < depth;
+      if (isWhole) return rows.map(eventOf);
+    }
+  }
+
+  /** Narrows a selection to what its first `depth` rows in time order span. */
   async #reach(
     selection: EventSelection,
-    { after, sort }: EventPageRequest,
+    page: EventPageRequest,
     depth: number,
   ): Promise<{ rows: number; within?: EventSelection }> {
     const statement = new Statement();
-    const isAscending = sort.direction === "asc";
-    const where = this.#where(statement, selection, after && { after, sort });
     const [[rows, last]] = await this.#connection.rows(
-      `SELECT count(), toUnixTimestamp64Milli(${isAscending ? "max" : "min"}(_at))
-      FROM (
-        SELECT ${this.#time} AS _at FROM ${this.#table} WHERE ${where}
-        ORDER BY ${this.#orderBy(selection, sort.direction, [`${this.#time} ${sort.direction}`])}
-        LIMIT ${statement.bind("UInt64", depth)}
-      )`,
+      `SELECT _rows, ${selected("date", "_last")}
+      FROM (${this.#reachSql(statement, selection, page, depth)})`,
       statement,
     );
     if (rows === 0) return { rows };
     const time = Number(last);
     return {
       rows: Number(rows),
-      within: isAscending
-        ? { ...selection, to: new Date(time + 1) }
-        : { ...selection, from: new Date(time) },
+      within:
+        page.sort.direction === "asc"
+          ? { ...selection, to: new Date(time + 1) }
+          : { ...selection, from: new Date(time) },
     };
+  }
+
+  /**
+   * Selects how many the first `depth` rows in time order are, and the date of
+   * the last. ClickHouse reads them without `FINAL`, straight from the sort key,
+   * and stops there, where `FINAL` would read the whole selection.
+   */
+  #reachSql(
+    statement: Statement,
+    selection: EventSelection,
+    { after, sort }: EventPageRequest,
+    depth: number,
+  ): string {
+    const last = sort.direction === "asc" ? "max" : "min";
+    return `SELECT count() AS _rows, ${last}(_at) AS _last FROM (
+      SELECT ${this.#time} AS _at FROM ${this.#table}
+      WHERE ${this.#where(statement, selection, after && { after, sort })}
+      ORDER BY ${this.#orderBy(selection, sort.direction, [`${this.#time} ${sort.direction}`])}
+      LIMIT ${statement.bind("UInt64", depth)}
+    )`;
   }
 
   async #page(
     selection: EventSelection,
-    { sort, after, offset, limit, fields }: EventPageRequest,
+    page: EventPageRequest,
   ): Promise<StoredEvent[]> {
     const statement = new Statement();
+    return this.#eventsFound(statement, selection, {
+      ...this.#pageSql(statement, selection, page),
+      fields: page.fields,
+    });
+  }
+
+  /** The end of a query for a page, from its conditions on, and its order. */
+  #pageSql(
+    statement: Statement,
+    selection: EventSelection,
+    { sort, after, offset, limit }: EventPageRequest,
+  ) {
     const nulls = sort.direction === "asc" ? "FIRST" : "LAST";
     const order = this.#orderBy(
       selection,
@@ -166,7 +219,7 @@ export class EventTable {
     const found = `${this.#where(statement, selection, after && { after, sort })}
       ORDER BY ${order}
       LIMIT ${statement.bind("UInt64", limit)} OFFSET ${statement.bind("UInt64", offset)}`;
-    return this.#eventsFound(statement, selection, { found, order, fields });
+    return { found, order };
   }
 
   /** Reads the newest events of each value in one pass over the selection. */
@@ -204,14 +257,9 @@ export class EventTable {
       fields,
     }: { found: string; order: string; fields?: readonly string[] },
   ): Promise<StoredEvent[]> {
-    const paths = (fields ?? [...this.types.keys()]).map((path) =>
-      path.split("."),
-    );
-    const columns = [
-      ...Map.groupBy([[this.#timeField], ...paths], ([root]) => root),
-    ].filter(([root]) => root !== ID_COLUMN);
+    const { columns, eventOf } = this.#eventOutput(fields);
     const rows = await this.#connection.rows(
-      `SELECT ${[ID_COLUMN, ...columns.map(([root]) => selected(this.typeAt(root), columnOf(root)))].join(", ")}
+      `SELECT ${columns}
       FROM ${this.#table} FINAL
       WHERE ${this.#whereKey(statement, range)} AND (${this.#time}, ${ID_COLUMN}) IN (
         SELECT ${this.#time}, ${ID_COLUMN} FROM ${this.#table} FINAL WHERE ${found}
@@ -219,9 +267,24 @@ export class EventTable {
       ORDER BY ${order}`,
       statement,
     );
-    return rows.map(([id, ...cells]) => {
+    return rows.map(eventOf);
+  }
+
+  /** What to select for some fields, and the event in the row it gives. */
+  #eventOutput(fields?: readonly string[]) {
+    const paths = (fields ?? [...this.types.keys()]).map((path) =>
+      path.split("."),
+    );
+    const roots = [
+      ...Map.groupBy([[this.#timeField], ...paths], ([root]) => root),
+    ].filter(([root]) => root !== ID_COLUMN);
+    const columns = [
+      ID_COLUMN,
+      ...roots.map(([root]) => selected(this.typeAt(root), columnOf(root))),
+    ].join(", ");
+    const eventOf = ([id, ...cells]: Row): StoredEvent => {
       const event: StoredEvent = { _id: String(id) };
-      columns.forEach(([root, wanted], index) => {
+      roots.forEach(([root, wanted], index) => {
         const cell = cells[index];
         if (cell === null) return;
         const type = this.typeAt(root);
@@ -233,7 +296,8 @@ export class EventTable {
         if (value !== null) event[root] = value;
       });
       return event;
-    });
+    };
+    return { columns, eventOf };
   }
 
   async count(selection: EventSelection, limit?: number): Promise<number> {
