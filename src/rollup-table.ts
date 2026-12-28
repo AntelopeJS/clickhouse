@@ -4,6 +4,7 @@ import type {
   EventCondition,
   EventFieldSchema,
   EventFieldType,
+  EventFigureSchema,
   EventPartition,
   EventRollupRequest,
   EventRollupSchema,
@@ -38,8 +39,10 @@ import { type DateRange, EventTable } from "./event-table";
 import {
   countedFigure,
   figureTypeOf,
+  keptFigure,
   mergedFigure,
   readFigure,
+  storedFigure,
 } from "./figures";
 import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
 import type { Turn } from "./shared-turns";
@@ -231,7 +234,7 @@ export class RollupTable {
     const range = { ...expired, from: new Date(start) };
     const statement = new Statement();
     const insert = this.#insertSql(statement, range, {
-      rows: this.#countedIn(statement, range),
+      rows: `SELECT ${this.#withFigures(storedFigure)} FROM (${this.#countedIn(statement, range)})`,
       version: FIRST_STORED_WINS,
       where: `empty(_taken) AND ${turn.holds(statement)}`,
     });
@@ -262,7 +265,7 @@ export class RollupTable {
     });
     const given = `SELECT ${this.#normalized(statement)} FROM input(${literal(structure.join(", "))})`;
     const insert = this.#insertSql(statement, range, {
-      rows: `SELECT ${this.#merged()} FROM (${given}) GROUP BY ${columnsOf(this.#splits)}`,
+      rows: `SELECT ${this.#withFigures(mergedFigure)} FROM (${given}) GROUP BY ${columnsOf(this.#splits)}`,
       version: LAST_RESTORED_WINS,
       where: turn.holds(statement),
     });
@@ -326,7 +329,7 @@ export class RollupTable {
    */
   #rowsIn(statement: Statement, range: DateRange): string {
     const counted = `SELECT ${this.#columns}, ${this.#key} AS _key FROM (${this.#countedIn(statement, range)})`;
-    return `SELECT ${this.#columns} FROM (${this.#keptIn(statement, range)})
+    return `SELECT ${this.#withFigures(keptFigure)} FROM (${this.#keptIn(statement, range)})
       UNION ALL
       SELECT ${this.#columns} FROM (${counted}) AS _counted
       LEFT JOIN (
@@ -353,11 +356,13 @@ export class RollupTable {
     return [...splits, ...this.#figures.map(columnOf)].join(", ");
   }
 
-  #merged(): string {
+  #withFigures(
+    sqlOf: (figure: EventFigureSchema, column: string) => string,
+  ): string {
     const figures = Object.entries(this.#rollup.figures).map(
       ([name, figure]) => {
         const column = columnOf(name);
-        return `${mergedFigure(figure, column)} AS ${column}`;
+        return `${sqlOf(figure, column)} AS ${column}`;
       },
     );
     return [...this.#splits.map(columnOf), ...figures].join(", ");
@@ -378,7 +383,9 @@ export class RollupTable {
     ];
     const names = [...this.#splits, ...this.#figures];
     const typed = names.map((name, index) => {
-      if (name === START) return `${values[index]} AS _${index}`;
+      if (name === START || this.#rollup.figures[name]?.op === "avg") {
+        return `${values[index]} AS _${index}`;
+      }
       const type = SQL_TYPES[this.kept.typeAt(name)];
       return `CAST(${values[index]} AS Nullable(${type})) AS _${index}`;
     });
