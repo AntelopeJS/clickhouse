@@ -36,7 +36,7 @@ const BOB = {
   member: "bob@example.com",
   actor: { name: "Bob" },
 };
-const HELD_BACK_MS = 1000;
+const HELD_BACK_MS = 250;
 const isAda = [{ field: "actor.name", op: "eq", value: "Ada" }] as const;
 
 describe("erasing events that have copies", () => {

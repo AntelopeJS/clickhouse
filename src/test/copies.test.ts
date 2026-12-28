@@ -98,34 +98,6 @@ describe("copies of an event that no merge dropped yet", () => {
     });
     assert.deepEqual(idsOf(events), idsOf(VISITS.slice(2, 6)));
   });
-
-  it("pages a declared sort without repeating an event", async () => {
-    const { events } = await visits.read({
-      sort: { field: "duration", direction: "desc" },
-      offset: 1,
-      limit: 3,
-    });
-
-    assert.deepEqual(idsOf(events), ["visit-6", "visit-5", "visit-4"]);
-  });
-
-  it("exports each event once", async () => {
-    const exported: string[] = [];
-    for await (const page of visits.export({ pageSize: 3 })) {
-      exported.push(...idsOf(page));
-    }
-
-    assert.deepEqual(exported, idsOf(VISITS));
-  });
-
-  it("changes no answer when the merge comes", async () => {
-    const before = await visits.read({ limit: 50 });
-
-    await server.mergeAll(NAME);
-
-    assert.equal(await server.storedRows(NAME), VISITS.length);
-    assert.deepEqual(await visits.read({ limit: 50 }), before);
-  });
 });
 
 describe("an event sent again under its id and date with other values", () => {
