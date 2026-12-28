@@ -13,7 +13,7 @@ importers:
         version: 0.5.5
       '@antelopejs/interface-event-store':
         specifier: ~0.1.0
-        version: 0.1.0(@antelopejs/interface-core@0.5.5)
+        version: 0.1.1(@antelopejs/interface-core@0.5.5)
       '@clickhouse/client':
         specifier: ^1.26.0
         version: 1.26.0
@@ -82,8 +82,8 @@ packages:
   '@antelopejs/interface-core@0.5.5':
     resolution: {integrity: sha512-khzVzBLunqGrLZh9A76NEq5kkUKcCbdvvknd8n2aBuTCaoYOLmUCAOegEchUHom705Fpq+I77WAI6wuJLBbDFg==}
 
-  '@antelopejs/interface-event-store@0.1.0':
-    resolution: {integrity: sha512-W66KbrwFYXsST1ec41pSBUxDPvhHgbI6I2laeZfdixiY25T42PFPhdnwAcLbbNzxQN0wHhLq1QSs0/8dwB7U5Q==}
+  '@antelopejs/interface-event-store@0.1.1':
+    resolution: {integrity: sha512-56Aywjh1Jc9KLKdKdhtRwegWAP/Hx3xAScoe/DhMUEgIQKyBzuVFhj0OFvzlfJE/eLGwjO3KUg8+fwJfzD5m8A==}
     engines: {node: '>=24'}
     peerDependencies:
       '@antelopejs/interface-core': ~0.5.1
@@ -2697,7 +2697,7 @@ snapshots:
     dependencies:
       reflect-metadata: 0.2.2
 
-  '@antelopejs/interface-event-store@0.1.0(@antelopejs/interface-core@0.5.5)':
+  '@antelopejs/interface-event-store@0.1.1(@antelopejs/interface-core@0.5.5)':
     dependencies:
       '@antelopejs/interface-core': 0.5.5
 

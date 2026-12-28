@@ -228,7 +228,7 @@ CI runs the whole test suite, with the conformance suite of the interface, on **
 | Package                             | Supported | Tested with |
 | ----------------------------------- | --------- | ----------- |
 | `@antelopejs/interface-core`        | `~0.5.1`  | `0.5.5`     |
-| `@antelopejs/interface-event-store` | `~0.1.0`  | `0.1.0`     |
+| `@antelopejs/interface-event-store` | `~0.1.0`  | `0.1.1`     |
 
 <!-- antelopejs-docs-compat:end -->
 
