@@ -76,6 +76,24 @@ describe("appends made at once", () => {
     assert.ok(inserts <= 10, `ClickHouse got ${inserts} inserts`);
   });
 
+  it("wait for other inserts unless each month fills a batch", async () => {
+    const clicks = GetEventStream(Click, newWorkspace());
+    const months = [at("00:00:00"), new Date("2026-04-10T00:00:00Z")];
+    const append = async (spread: number): Promise<number> => {
+      const before = await server.asyncInserts(NAME);
+      await clicks.append(
+        Array.from({ length: 1000 }, (_, index) => ({
+          at: months[index % spread],
+          page: "/",
+        })),
+      );
+      return (await server.asyncInserts(NAME)) - before;
+    };
+
+    assert.equal(await append(1), 0, "a full batch of one month");
+    assert.equal(await append(2), 1, "two halves of a batch");
+  });
+
   it("are stored when the module stops before they are", async () => {
     const connection = await Connection.open(Server.options());
     const { provider, appendsSettled } = createProvider(connection);

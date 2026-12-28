@@ -45,6 +45,18 @@ export class Server {
     return this.finished("Insert", stream);
   }
 
+  /** How many inserts into a table ClickHouse gathered with others. */
+  async asyncInserts(stream: string): Promise<number> {
+    const statement = new Statement();
+    const name = statement.bind("String", stream);
+    await this.run("SYSTEM FLUSH LOGS");
+    const [[count]] = await this.connection.rows(
+      `SELECT count() FROM system.asynchronous_insert_log WHERE table = ${name}`,
+      statement,
+    );
+    return Number(count);
+  }
+
   /** How many reads of a table succeeded. */
   async selects(stream: string): Promise<number> {
     return this.finished("Select", stream);
