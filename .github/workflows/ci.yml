@@ -30,9 +30,11 @@ jobs:
       # The tests start ClickHouse in a Linux container, which the Windows runners cannot run.
       windows: false
       extra-commands-job: true
+      # Each shard tests one more version of ClickHouse. Without a shard, as in ci:gates, both run.
+      extra-commands-shards: 2
       extra-commands: |
-        CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.3-alpine pnpm run test
-        CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.12-alpine pnpm run test
+        [ "${ANTELOPEJS_CI_SHARD:-1/2}" != 1/2 ] || CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.3-alpine pnpm run test
+        [ "${ANTELOPEJS_CI_SHARD:-2/2}" != 2/2 ] || CLICKHOUSE_TEST_IMAGE=clickhouse/clickhouse-server:26.12-alpine pnpm run test
       affected-tests: true
       nightly: ${{ inputs.nightly == true }}
     permissions:
