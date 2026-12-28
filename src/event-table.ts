@@ -359,6 +359,30 @@ export class EventTable {
     await this.#change(selection, filter, () => "DELETE", turn);
   }
 
+  /**
+   * Deletes the events before a date in every workspace.
+   *
+   * @param holds SQL that has to be true when ClickHouse deletes them
+   */
+  async purgeBefore(
+    date: Date,
+    holds: (statement: Statement) => string,
+  ): Promise<void> {
+    const isBefore = (statement: Statement) =>
+      `${this.#time} < ${this.#date(statement, date)}`;
+    const probe = new Statement();
+    const [found] = await this.#connection.check(
+      `SELECT 1 FROM ${this.#table} WHERE ${isBefore(probe)} LIMIT 1`,
+      probe,
+    );
+    if (!found) return;
+    await this.#connection.mutate(
+      this.#name,
+      (statement) =>
+        `DELETE WHERE ${isBefore(statement)} AND ${holds(statement)}`,
+    );
+  }
+
   async purgeWhere(
     range: DateRange,
     sql: RowFilter["sql"],
