@@ -12,7 +12,13 @@ import {
 
 import { allOf } from "./conditions";
 import type { Connection } from "./connection";
-import { converge, storedTableOf } from "./convergence";
+import {
+  converge,
+  isUnchanged,
+  type Retention,
+  storedTableOf,
+  ttlSecondsOf,
+} from "./convergence";
 import { EventTable } from "./event-table";
 import { RollupTable } from "./rollup-table";
 import { SharedTurns, type Turn } from "./shared-turns";
@@ -23,6 +29,8 @@ import { createTurns } from "./turns";
  * ClickHouse several statements and small parts, which slow the reads.
  */
 const MAX_CHANGES = 4;
+
+const MS_PER_SECOND = 1000;
 
 type Change =
   | { op: "purge"; selection: EventSelection }
@@ -169,6 +177,27 @@ export class StoredStream {
       () => this.events.purge({ ...expired, filter: [] }),
       (latest) => latest.expire(partition, to),
     );
+  }
+
+  /**
+   * Deletes what expired in every workspace with one mutation, when the
+   * retention is the time to live of the table. It spares the parts that
+   * ClickHouse starts on after another instance changed the time to live or
+   * declared a rollup. The part it is rewriting at that moment loses what
+   * expired in all its workspaces.
+   *
+   * @returns False when each workspace has to expire on its own
+   */
+  async expireAll(retention: Retention): Promise<boolean> {
+    const stored = await storedTableOf(this.#connection, this.#schema.name);
+    if (!stored) return false;
+    const seconds = ttlSecondsOf(stored.schema, retention);
+    if (seconds === 0 || seconds !== stored.ttlSeconds) return false;
+    await this.events.purgeBefore(
+      new Date(Date.now() - seconds * MS_PER_SECOND),
+      (statement) => isUnchanged(this.#connection, statement, stored),
+    );
+    return true;
   }
 
   async writeKept(

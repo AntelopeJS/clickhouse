@@ -1,4 +1,5 @@
 import {
+  ApplyEventRetention,
   type EventRetention,
   type EventStreamOptions,
   GetEventRollup,
@@ -14,7 +15,9 @@ import { mock } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
+import { Connection } from "../connection";
 import { applyRetentionDaily } from "../daily-retention";
+import { start, stop } from "../index";
 import { at, newStreamName, newWorkspace, Server } from "./helpers/server";
 
 const MS_PER_MINUTE = 60_000;
@@ -204,7 +207,10 @@ describe("the daily pass", () => {
       assert.deepEqual(counts, expected);
     };
 
-    const stop = applyRetentionDaily(() => Promise.resolve());
+    const stop = applyRetentionDaily(
+      () => Promise.resolve(),
+      ApplyEventRetention,
+    );
     try {
       await reach([2, 2, 1]);
       days = 5;
@@ -212,5 +218,104 @@ describe("the daily pass", () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe("the pass of the module over a fixed retention", () => {
+  const WORKSPACES = 5;
+  let server: Server;
+  let name: string;
+
+  before(async () => {
+    server = await Server.connect();
+  });
+
+  after(() => server.close());
+
+  beforeEach(async () => {
+    name = newStreamName();
+    const Log = declare(name, { days: 30 });
+    const workspaces = Array.from({ length: WORKSPACES }, newWorkspace);
+    await GetEventStream(Log, workspaces[0]).count();
+    await server.run(`SYSTEM STOP TTL MERGES ${server.table(name)}`);
+    for (const workspace of workspaces) {
+      await GetEventStream(Log, workspace).append([
+        { at: daysAgo(40) },
+        { at: daysAgo(1) },
+      ]);
+    }
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    stop();
+    internal.streams.unregister(name);
+  });
+
+  async function restartAndPass(): Promise<void> {
+    const passes: (() => Promise<void>)[] = [];
+    const timer = mock.method(
+      globalThis,
+      "setTimeout",
+      (task: () => Promise<void>) => {
+        passes.push(task);
+        return setInterval(() => undefined, MS_PER_HOUR);
+      },
+    );
+    stop();
+    start();
+    timer.mock.restore();
+    await passes[0]();
+  }
+
+  it("deletes the expired events of every workspace in one mutation", async () => {
+    await restartAndPass();
+
+    assert.equal(await server.storedRows(name), WORKSPACES);
+    const [[mutations]] = await server.rows(
+      `SELECT count() FROM system.mutations WHERE table = '${name}'`,
+    );
+    assert.equal(Number(mutations), 1);
+  });
+
+  it("deletes nothing when the retention gets longer before the mutation runs", async () => {
+    const held = mock.method(
+      Connection.prototype,
+      "mutate",
+      async function (
+        this: Connection,
+        ...args: Parameters<Connection["mutate"]>
+      ) {
+        held.mock.restore();
+        const longer = declare(name, { days: 60 });
+        await GetEventStream(longer, newWorkspace()).count();
+        await this.mutate(...args);
+      },
+    );
+
+    await restartAndPass();
+
+    assert.equal(held.mock.calls[0].arguments[0], name);
+    assert.match(
+      await server.createStatement(name),
+      /toIntervalSecond\(5184000\)/,
+    );
+    assert.equal(await server.storedRows(name), 2 * WORKSPACES);
+  });
+
+  it("hides the streams it handled from its own list only", async () => {
+    const { listStreams } = internal;
+    const lists: ReturnType<typeof listStreams>[] = [];
+    mock.method(internal, "listStreams", () => {
+      lists.push(listStreams(), listStreams());
+      return lists[0];
+    });
+
+    await restartAndPass();
+
+    const isListed = (await Promise.all(lists)).map((streams) =>
+      streams.some((stream) => stream.name === name),
+    );
+    assert.deepEqual(isListed, [false, true]);
   });
 });

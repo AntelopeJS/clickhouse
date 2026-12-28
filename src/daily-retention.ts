@@ -1,5 +1,3 @@
-import { ApplyEventRetention } from "@antelopejs/interface-event-store";
-
 import { Logger } from "./logger";
 
 const MS_PER_HOUR = 3_600_000;
@@ -12,21 +10,23 @@ const PASS_EVERY_MS = 12 * MS_PER_HOUR;
  * Applies the retention of every declared stream now and then, until stopped.
  *
  * @param finishLeft Finishes the changes of dead instances, before each pass
+ * @param applyRetention Makes one pass
  * @returns Stops it
  */
 export function applyRetentionDaily(
   finishLeft: () => Promise<void>,
+  applyRetention: () => Promise<void>,
 ): () => void {
   let timer = setTimeout(pass, FIRST_PASS_MS).unref();
   let isStopped = false;
 
   async function pass(): Promise<void> {
-    for (const step of [finishLeft, ApplyEventRetention]) {
+    for (const step of [finishLeft, applyRetention]) {
       try {
         await step();
       } catch (failure) {
         if (!isStopped) {
-          Logger.Error("Retention was not applied whole:", failure);
+          Logger.Error("The retention pass had failures:", failure);
         }
       }
     }

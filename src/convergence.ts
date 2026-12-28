@@ -31,10 +31,11 @@ export const FIRST_STORED_WINS =
 
 interface StoredTable {
   schema: EventStreamSchema;
+  comment: string;
   ttlSeconds: number;
 }
 
-type Retention = EventStreamDefinition["retention"];
+export type Retention = EventStreamDefinition["retention"];
 
 function isFixed(retention: Retention): retention is EventRetention {
   return typeof retention !== "function";
@@ -45,7 +46,7 @@ function isFixed(retention: Retention): retention is EventRetention {
  * stream that has or had a rollup takes none: ClickHouse would delete events
  * without storing the figures they leave.
  */
-function ttlSecondsOf(
+export function ttlSecondsOf(
   { rollups }: EventStreamSchema,
   retention: Retention,
 ): number {
@@ -55,6 +56,11 @@ function ttlSecondsOf(
 }
 
 const TTL_SECONDS = String.raw`toIntervalSecond\((\d+)\)`;
+
+/** The seconds of a time to live, whose other text depends on user settings. */
+function storedTtlSeconds(statement: Statement): string {
+  return `toUInt64OrZero(extract(engine_full, ${statement.bind("String", TTL_SECONDS)}))`;
+}
 
 /**
  * `WHERE 1` makes ClickHouse judge each row by the current retention. Without
@@ -141,9 +147,8 @@ export async function storedTableOf(
   name: string,
 ): Promise<StoredTable | undefined> {
   const statement = new Statement();
-  const ttl = statement.bind("String", TTL_SECONDS);
   const [row] = await connection.rows(
-    `SELECT comment, toUInt64OrZero(extract(engine_full, ${ttl}))
+    `SELECT comment, ${storedTtlSeconds(statement)}
     FROM system.tables WHERE ${connection.whereTable(statement, name, "name")}`,
     statement,
   );
@@ -154,7 +159,22 @@ export async function storedTableOf(
       `ClickHouse already has a table ${name} that is not an event stream`,
     );
   }
-  return { schema: schemaIn(comment), ttlSeconds: Number(row[1]) };
+  return { schema: schemaIn(comment), comment, ttlSeconds: Number(row[1]) };
+}
+
+/**
+ * SQL that is true while a table keeps the schema and the time to live it was
+ * read with. In a mutation, ClickHouse evaluates it when it starts on a part. A
+ * change made while it rewrites that part comes too late.
+ */
+export function isUnchanged(
+  connection: Connection,
+  statement: Statement,
+  { schema, comment, ttlSeconds }: StoredTable,
+): string {
+  return `(SELECT comment = ${statement.bind("String", comment)}
+      AND ${storedTtlSeconds(statement)} = ${statement.bind("UInt64", ttlSeconds)}
+    FROM system.tables WHERE ${connection.whereTable(statement, schema.name, "name")})`;
 }
 
 /**

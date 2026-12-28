@@ -1,4 +1,5 @@
 import {
+  ApplyEventRetention,
   type EventPartition,
   type EventStoreProvider,
   type EventStreamDefinition,
@@ -32,6 +33,14 @@ export interface EventStore {
   appendsSettled: () => Promise<void>;
   /** Finishes the purges, rewrites and expiries that dead instances left. */
   finishLeft: () => Promise<void>;
+  /**
+   * Applies the retention of every declared stream, with one mutation for each
+   * table whose time to live is that retention.
+   *
+   * @throws {AggregateError} Once every stream was tried, when some statement
+   * failed, even if the events it left were then deleted workspace by workspace
+   */
+  applyRetention: () => Promise<void>;
 }
 
 async function finishLeftIn(streams: readonly DeclaredStream[]): Promise<void> {
@@ -49,10 +58,54 @@ function newestOfEachIn(
   };
 }
 
+/**
+ * The pass of the module over the retention of every stream, and the list of
+ * streams, which hides from that pass the ones it handled itself.
+ *
+ * `ApplyEventRetention` asks for the list before it returns, so nothing is
+ * hidden once it did. The first to ask takes what is hidden, and a stream
+ * declared again meanwhile has another definition: no other caller misses one.
+ */
+function retentionPassOver(streams: ReadonlyMap<string, DeclaredStream>) {
+  let hidden: ReadonlySet<EventStreamDefinition> | undefined;
+
+  async function listStreams(): Promise<EventStreamDefinition[]> {
+    const handled = hidden;
+    hidden = undefined;
+    return [...streams.values()]
+      .map(({ definition }) => definition)
+      .filter((definition) => !handled?.has(definition));
+  }
+
+  async function apply(): Promise<void> {
+    const failures: unknown[] = [];
+    const handled = new Set<EventStreamDefinition>();
+    for (const { definition, stored } of streams.values()) {
+      try {
+        const stream = await stored();
+        const isHandled = await stream.expireAll(definition.retention);
+        if (isHandled) handled.add(definition);
+      } catch (failure) {
+        failures.push(failure);
+      }
+    }
+    hidden = handled;
+    const others = ApplyEventRetention();
+    hidden = undefined;
+    await others.catch((failure: unknown) => failures.push(failure));
+    if (failures.length > 0) {
+      throw new AggregateError(failures, "A part of the retention pass failed");
+    }
+  }
+
+  return { listStreams, apply };
+}
+
 export function createProvider(connection: Connection): EventStore {
   const streams = new Map<string, DeclaredStream>();
   const appends = new Set<Promise<void>>();
   const inTurn = createTurns();
+  const retention = retentionPassOver(streams);
 
   function storedStream(stream: string): Promise<StoredStream> {
     const declared = streams.get(stream);
@@ -137,9 +190,7 @@ export function createProvider(connection: Connection): EventStore {
       const stream = await storedStream(selection.stream);
       await stream.rewrite(selection, set);
     },
-    async listStreams() {
-      return [...streams.values()].map(({ definition }) => definition);
-    },
+    listStreams: retention.listStreams,
     async listTenants(name) {
       const stream = await storedStream(name);
       return stream.listTenants();
@@ -172,5 +223,6 @@ export function createProvider(connection: Connection): EventStore {
       while (appends.size > 0) await Promise.allSettled(appends);
     },
     finishLeft: () => finishLeftIn([...streams.values()]),
+    applyRetention: retention.apply,
   };
 }
