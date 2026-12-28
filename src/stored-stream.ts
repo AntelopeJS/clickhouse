@@ -18,6 +18,12 @@ import { RollupTable } from "./rollup-table";
 import { SharedTurns, type Turn } from "./shared-turns";
 import { createTurns } from "./turns";
 
+/**
+ * How many workspaces of a stream an instance changes at once. Each change costs
+ * ClickHouse several statements and small parts, which slow the reads.
+ */
+const MAX_CHANGES = 4;
+
 type Change =
   | { op: "purge"; selection: EventSelection }
   | {
@@ -41,7 +47,9 @@ export class StoredStream {
   /** Every rollup stored, the ones no longer declared included. */
   readonly #rollups = new Map<string, RollupTable>();
   readonly #declared: readonly string[];
-  readonly #inTurn = createTurns();
+  readonly #inChangeTurn = createTurns(MAX_CHANGES);
+  /** The change that came last in each workspace, until it settles. */
+  readonly #lastChanges = new Map<string, Promise<void>>();
   readonly #inLookTurn = createTurns();
   #nextLook?: Promise<StoredStream>;
   #turns?: SharedTurns<Change>;
@@ -215,9 +223,20 @@ export class StoredStream {
     change: Change,
   ): Promise<void> {
     const isWrittenDown = change.op !== "restore";
-    await this.#inTurn(async () =>
-      this.#turns?.run(tenantId, change, isWrittenDown),
-    );
+    const run = () =>
+      this.#inChangeTurn(async () =>
+        this.#turns?.run(tenantId, change, isWrittenDown),
+      );
+    const before = this.#lastChanges.get(tenantId);
+    const changed = before ? before.then(run, run) : run();
+    this.#lastChanges.set(tenantId, changed);
+    try {
+      await changed;
+    } finally {
+      if (this.#lastChanges.get(tenantId) === changed) {
+        this.#lastChanges.delete(tenantId);
+      }
+    }
   }
 
   /** Makes a change, or what is left of it. */

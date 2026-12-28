@@ -196,3 +196,66 @@ describe("a rewrite that ClickHouse skips for a newer mutation", () => {
     assert.equal(event.name, "new");
   });
 });
+
+describe("the changes of a stream with a rollup, made at once", () => {
+  useNewStream();
+
+  it("wait for the ones before in their workspace, and for no other workspace", async () => {
+    definition = {
+      ...definition,
+      scope: "workspace",
+      rollups: {
+        days: {
+          everyMs: 86_400_000,
+          groups: { name: "name" },
+          figures: { events: { op: "count" } },
+          retention: "forever",
+        },
+      },
+    };
+    const provider = await start();
+    const names = ["a", "b", "c", "d", "e", "f"];
+    for (const tenantId of ["held", "free"]) {
+      await provider.append({ stream: definition.name, tenantId }, [
+        { _id: "0", at: at("01:00:00"), name: names[0] },
+      ]);
+    }
+    const rename = (tenantId: string, from: string, to: string) =>
+      provider.rewrite(
+        {
+          stream: definition.name,
+          tenantId,
+          filter: [{ field: "name", op: "eq", value: from }],
+        },
+        { name: to },
+      );
+    const { promise: isReleased, resolve: release } =
+      Promise.withResolvers<void>();
+    const [{ connection }] = instances;
+    const insert = connection.insert.bind(connection);
+    const held = mock.method(
+      connection,
+      "insert",
+      async (...claim: Parameters<Connection["insert"]>) => {
+        held.mock.restore();
+        await isReleased;
+        await insert(...claim);
+      },
+    );
+
+    const renamed = names
+      .slice(1)
+      .map((to, index) => rename("held", names[index], to));
+    await rename("free", "a", "z");
+    release();
+    await Promise.all(renamed);
+
+    const stored = await server.rows(
+      `SELECT _tenantId, name FROM ${server.table(definition.name)} FINAL ORDER BY _tenantId`,
+    );
+    assert.deepEqual(stored, [
+      ["free", "z"],
+      ["held", "f"],
+    ]);
+  });
+});
