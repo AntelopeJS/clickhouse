@@ -70,7 +70,7 @@ export class EventTable {
 
   constructor(connection: Connection, schema: EventStreamSchema) {
     this.#connection = connection;
-    this.#inserts = new InsertQueue(connection, schema.name);
+    this.#inserts = new InsertQueue(connection, schema);
     this.#name = schema.name;
     this.#timeField = schema.timeField;
     this.types = new Map([

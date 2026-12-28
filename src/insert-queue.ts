@@ -1,3 +1,6 @@
+import type { EventStreamSchema } from "@antelopejs/interface-event-store";
+
+import { columnNameOf } from "./columns";
 import type { Connection, NewRow } from "./connection";
 import {
   isServerError,
@@ -15,6 +18,9 @@ const MAX_INSERTS = 2;
 /** Keeps the text of an insert far from the 512 MB that Node.js allows. */
 const MAX_ROWS_PER_INSERT = 1000;
 
+/** The year and the month in the text of a date, which name its partition. */
+const MONTH_LENGTH = "2026-12".length;
+
 interface Call extends SharedCall {
   rows: readonly NewRow[];
 }
@@ -26,12 +32,14 @@ interface Call extends SharedCall {
 export class InsertQueue {
   readonly #connection: Connection;
   readonly #table: string;
+  readonly #time: string;
   #waiting: Call[] = [];
   #inserting = 0;
 
-  constructor(connection: Connection, table: string) {
+  constructor(connection: Connection, { name, timeField }: EventStreamSchema) {
     this.#connection = connection;
-    this.#table = table;
+    this.#table = name;
+    this.#time = columnNameOf(timeField);
   }
 
   /** Resolves once ClickHouse stored these rows, whatever became of others. */
@@ -57,8 +65,24 @@ export class InsertQueue {
     return this.#waiting.splice(0, end === -1 ? this.#waiting.length : end);
   }
 
+  /**
+   * Whether waiting for the inserts of others would gain nothing: none runs
+   * here, and each month, which takes a part of its own, has a full batch.
+   */
+  #isFullAlone(calls: readonly Call[]): boolean {
+    const months = Map.groupBy(
+      calls.flatMap((call) => call.rows),
+      (row) => String(row[this.#time]).slice(0, MONTH_LENGTH),
+    );
+    return (
+      this.#inserting === 1 &&
+      [...months.values()].every((rows) => rows.length >= MAX_ROWS_PER_INSERT)
+    );
+  }
+
   async #send(calls: readonly Call[]): Promise<void> {
-    const stored = this.#store(calls, "shared");
+    const flush = this.#isFullAlone(calls) ? "alone" : "shared";
+    const stored = this.#store(calls, flush);
     if (
       (await isServerError(stored)) &&
       (await this.#connection.takesInserts(this.#table))

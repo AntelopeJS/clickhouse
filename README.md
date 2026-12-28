@@ -151,7 +151,7 @@ A stream with a rollup also has a `page_views._turns` table, where the instances
 
 - **A retry must keep the date of the event.** Copies are found by workspace, date and `_id`, so an event sent again with another date is stored twice.
 - The first copy stored wins. An event that was rewritten, then copied again from another provider, stays rewritten.
-- `append` uses asynchronous inserts. It resolves when ClickHouse has written its events, after up to 200 ms, and rejects when it has not. Do not make a user wait for it.
+- `append` uses asynchronous inserts, unless it holds 1,000 events or more for each month it touches and no other insert of the stream is on its way. It resolves when ClickHouse has written its events, after up to 200 ms, and rejects when it has not. Do not make a user wait for it.
 - Append each event when it happens: a module does not need to batch its own. The appends made while two inserts of a stream are on their way go together in the next one, so under load an `append` can wait for a second flush. When ClickHouse refuses the events of one call, that call alone rejects.
 - When the project stops, the module stores the appends it accepted before it closes. AntelopeJS gives the whole stop 10 seconds, so an `append` that has not resolved by then, because ClickHouse is slow or down, may be lost.
 - `purge` and `rewrite` are ClickHouse mutations. They resolve when reads return the new state. Each mutation rewrites the parts that hold a match, so prefer one call on many events to many calls on one. [How they are sent](#purges-and-rewrites) says what many calls at once do.
