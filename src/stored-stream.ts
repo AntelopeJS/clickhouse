@@ -173,7 +173,8 @@ export class StoredStream {
   }
 
   async purgeKept(selection: EventRollupSelection): Promise<void> {
-    this.rollup(selection.rollup);
+    const { kept } = this.rollup(selection.rollup);
+    if (!(await kept.matches(selection))) return;
     await this.#change(selection, { op: "purgeKept", selection });
   }
 

@@ -199,7 +199,7 @@ What to know before you declare one:
 
 - **Events leave only when the module applies retention**, one minute after the project starts, then every 12 hours. It first stores the rows they count for, then deletes the events that these rows cover. In a workspace stream, that is one mutation for each workspace that has expired events, about 0.35 seconds on a table of 1,000,000 events. Daily rollups make it once a day, hourly ones at every pass.
 - **Expiries, purges and rewrites take turns in each workspace**, whichever instance makes them. So an erasure that resolved leaves no old name in the figures, and nothing counts twice. Each one waits for the one before. A `rewrite` of one event takes about 0.15 seconds, against 0.06 without a rollup. An `append` takes no turn, and costs the same as without a rollup.
-- **An instance can die half way.** The next change of that workspace finishes what it left, or else the next retention pass, one minute after the project starts again. A change made within 20 seconds of the death waits until they are over, since the instance could still be running.
+- **An instance can die half way.** The next change of that workspace finishes what it left, or else the first retention pass that starts over 20 seconds after the death, such as the one a minute after the project starts again. A change made within 20 seconds of the death waits until they are over, since the instance could still be running.
 - During a deploy, an instance of the old version also reaches the rollups that the new version declares.
 - All the instances must use the same ClickHouse server.
 
