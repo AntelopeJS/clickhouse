@@ -19,9 +19,7 @@ import {
   columnOf,
   ID_COLUMN,
   identityOf,
-  jsonOf,
   operandOf,
-  scalarOf,
   selected,
   SQL_TYPES,
   storedOf,
@@ -34,10 +32,15 @@ import {
   not,
   sourceAt,
 } from "./conditions";
-import type { Connection, Row } from "./connection";
+import type { Connection } from "./connection";
 import { InsertQueue } from "./insert-queue";
-import { type Output, rowOf, scalarOutput, selectedList } from "./outputs";
-import { pickedFrom } from "./picked";
+import {
+  eventOutput,
+  type Output,
+  rowOf,
+  scalarOutput,
+  selectedList,
+} from "./outputs";
 import type { Turn } from "./shared-turns";
 import { type Bindable, Statement } from "./statement";
 
@@ -272,34 +275,9 @@ export class EventTable {
     return rows.map(eventOf);
   }
 
-  /** What to select for some fields, and the event in the row it gives. */
-  #eventOutput(fields?: readonly string[]) {
-    const paths = (fields ?? [...this.types.keys()]).map((path) =>
-      path.split("."),
-    );
-    const roots = [
-      ...Map.groupBy([[this.#timeField], ...paths], ([root]) => root),
-    ].filter(([root]) => root !== ID_COLUMN);
-    const columns = [
-      ID_COLUMN,
-      ...roots.map(([root]) => selected(this.typeAt(root), columnOf(root))),
-    ].join(", ");
-    const eventOf = ([id, ...cells]: Row): StoredEvent => {
-      const event: StoredEvent = { _id: String(id) };
-      roots.forEach(([root, wanted], index) => {
-        const cell = cells[index];
-        if (cell === null) return;
-        const type = this.typeAt(root);
-        const below = wanted.map(([, ...keys]) => keys);
-        const value =
-          type === "json"
-            ? pickedFrom(jsonOf(cell), below)
-            : scalarOf(type, cell);
-        if (value !== null) event[root] = value;
-      });
-      return event;
-    };
-    return { columns, eventOf };
+  #eventOutput(fields: readonly string[] = [...this.types.keys()]) {
+    const paths = [this.#timeField, ...fields];
+    return eventOutput(paths, (path) => this.typeAt(path));
   }
 
   async count(selection: EventSelection, limit?: number): Promise<number> {
