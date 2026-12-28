@@ -16,7 +16,6 @@ import { newStreamName, newWorkspace, Server } from "./helpers/server";
 
 const NAME = newStreamName();
 
-@RegisterEventStream(NAME, { retention: "forever" })
 class Request extends WorkspaceEvent {
   @TimeField() declare at: Date;
   @Filterable() @EventField("string") declare uri?: string;
@@ -38,7 +37,18 @@ const HOSTILE = [
 
 const newLog = () => GetEventStream(Request, newWorkspace());
 
+/** Declares the stream for one suite: the copy suites read all that stay declared. */
+function useRequests(): void {
+  before(() => {
+    RegisterEventStream(NAME, { retention: "forever" })(Request);
+  });
+
+  after(() => internal.streams.unregister(NAME));
+}
+
 describe("text", () => {
+  useRequests();
+
   it("matches text that looks like SQL to itself alone", async () => {
     const requests = newLog();
     await requests.append(
@@ -119,6 +129,8 @@ describe("text", () => {
 });
 
 describe("a filter longer than one parameter of ClickHouse", () => {
+  useRequests();
+
   it("finds, rewrites and purges thousands of ids", async () => {
     const requests = newLog();
     const ids = Array.from({ length: 5000 }, () => randomUUID());
@@ -179,6 +191,8 @@ describe("a filter longer than one parameter of ClickHouse", () => {
 });
 
 describe("dates", () => {
+  useRequests();
+
   it("keeps a date to the millisecond, before 1970 too", async () => {
     const requests = newLog();
     const dates = [
@@ -283,10 +297,13 @@ describe("numbers that add up to infinity", () => {
 
     await internal.expireEvents({ stream, tenantId }, second);
     assert.deepEqual(await read(), [{ average: 10 }]);
+    internal.streams.unregister(stream);
   });
 });
 
 describe("the columns of a table", () => {
+  useRequests();
+
   it("finds a path in json that ClickHouse alone could not parse", async () => {
     const requests = newLog();
     const at = new Date("2026-01-01T00:00:00Z");

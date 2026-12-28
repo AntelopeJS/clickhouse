@@ -3,6 +3,7 @@ import {
   type EventStream,
   Filterable,
   GetEventStream,
+  internal,
   PurgeWorkspace,
   RegisterEventStream,
   TimeField,
@@ -36,7 +37,7 @@ const BOB = {
   member: "bob@example.com",
   actor: { name: "Bob" },
 };
-const HELD_BACK_MS = 1000;
+const HELD_BACK_MS = 250;
 const isAda = [{ field: "actor.name", op: "eq", value: "Ada" }] as const;
 
 describe("erasing events that have copies", () => {
@@ -58,6 +59,8 @@ describe("erasing events that have copies", () => {
     await accesses.append([ADA, BOB]);
     await server.keepCopiesApart(name);
   });
+
+  afterEach(() => internal.streams.unregister(name));
 
   const mentionsOfAda = async () => {
     const [[count]] = await server.rows(

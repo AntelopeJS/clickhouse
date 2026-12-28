@@ -178,12 +178,13 @@ describe("the daily pass", () => {
 
   it("applies a retention read at runtime and one per workspace, again and again", async () => {
     let days = 30;
+    const names = [newStreamName(), newStreamName()];
     const [short, unlimited] = [newWorkspace(), newWorkspace()];
     const runtime = GetEventStream(
-      declare(newStreamName(), () => ({ days })),
+      declare(names[0], () => ({ days })),
       short,
     );
-    const perWorkspace = declare(newStreamName(), (tenantId) =>
+    const perWorkspace = declare(names[1], (tenantId) =>
       tenantId === short ? { days: 7 } : "forever",
     );
     const logs = [
@@ -217,6 +218,7 @@ describe("the daily pass", () => {
       await reach([1, 2, 1]);
     } finally {
       stop();
+      for (const name of names) internal.streams.unregister(name);
     }
   });
 });
