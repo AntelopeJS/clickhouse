@@ -168,7 +168,12 @@ export class SharedTurns<Change> {
       for (const claim of left) await this.#finish(claim, turn);
       turn.isTouched = false;
       await work(turn);
-      if (!(await this.#isHeld(turn))) return false;
+      const statement = new Statement();
+      const [[isHeld]] = await this.#connection.rows(
+        `SELECT ${turn.holds(statement)}`,
+        statement,
+      );
+      if (!isHeld) return false;
       await this.#forget(turn, turn.id);
       return true;
     } catch (failure) {
@@ -245,15 +250,6 @@ export class SharedTurns<Change> {
       isLost: Boolean(isLost),
       change: String(change),
     }));
-  }
-
-  async #isHeld(turn: Turn): Promise<boolean> {
-    const statement = new Statement();
-    const [[isHeld]] = await this.#connection.rows(
-      `SELECT ${turn.holds(statement)}`,
-      statement,
-    );
-    return Boolean(isHeld);
   }
 
   async #note(

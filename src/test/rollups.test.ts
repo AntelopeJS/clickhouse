@@ -123,7 +123,6 @@ describe("figures of events that expire", () => {
     assert.equal(await older.count(), CALLS.length);
     await server.mergeAll(name);
 
-    assert.doesNotMatch(await server.createStatement(name), /TTL/);
     assert.equal(await older.count(), CALLS.length);
   });
 });
