@@ -35,23 +35,67 @@ const JSON_READERS: Record<Exclude<ScalarType, "date">, string> = {
   boolean: "JSONExtractBool",
 };
 
+/** A key that an array can hold: no text of JSON has a longer index. */
+const INDEX = /^(?:0|[1-9]\d{0,8})$/;
+
+/**
+ * Finds where a path leads in a JSON text. ClickHouse takes an element of an
+ * array by its position only, and a member of an object by its key. So a key
+ * that can be an index is a variable that holds the position of either, 0 when
+ * there is none. Reading the element as a text of its own would lose numbers:
+ * ClickHouse 26.3 cannot parse the long integers that it writes there.
+ *
+ * @returns What gives a value of the place to the SQL that reads it
+ */
+function jsonPlace(
+  column: string,
+  keys: readonly string[],
+  statement: Statement,
+): (read: (place: string) => string) => string {
+  const place = [`ifNull(${column}, 'null')`];
+  const positions: { variable: string; sql: string }[] = [];
+  for (const key of keys) {
+    const member = statement.bind("String", key);
+    if (!INDEX.test(key)) {
+      place.push(member);
+      continue;
+    }
+    const holder = place.join(", ");
+    const element = statement.bind("UInt64", Number(key) + 1);
+    const variable = `_position${positions.length}`;
+    positions.push({
+      variable,
+      sql: `if(JSONType(${holder}) = 'Array', ${element}, indexOf(JSONExtractKeys(${holder}), ${member}))`,
+    });
+    place.push(variable);
+  }
+  return (read) =>
+    positions.reduceRight(
+      (sql, position) =>
+        `arrayMap(${position.variable} -> ${sql}, [${position.sql}])[1]`,
+      read(place.join(", ")),
+    );
+}
+
 function jsonSource(
   column: string,
   keys: readonly string[],
   statement: Statement,
 ): Source {
-  const place = [
-    `ifNull(${column}, 'null')`,
-    ...keys.map((key) => statement.bind("String", key)),
-  ].join(", ");
-  const type = `JSONType(${place})`;
+  const at = jsonPlace(column, keys, statement);
   return {
-    isEmpty: `${type} = 'Null'`,
+    isEmpty: at((place) => `JSONType(${place}) = 'Null'`),
     as: (scalar) =>
       scalar === "date"
         ? "NULL"
-        : `if(${type} IN (${JSON_TYPES[scalar]}), ${JSON_READERS[scalar]}(${place}), NULL)`,
-    group: `if(${type} IN (${Object.values(JSON_TYPES).join(", ")}), JSONExtractRaw(${place}), NULL)`,
+        : at(
+            (place) =>
+              `if(JSONType(${place}) IN (${JSON_TYPES[scalar]}), ${JSON_READERS[scalar]}(${place}), NULL)`,
+          ),
+    group: at(
+      (place) =>
+        `if(JSONType(${place}) IN (${Object.values(JSON_TYPES).join(", ")}), JSONExtractRaw(${place}), NULL)`,
+    ),
   };
 }
 
