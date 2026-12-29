@@ -4,13 +4,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Connection } from "./connection";
 import { sendTogether, type SharedCall } from "./shared-calls";
-import { Statement } from "./statement";
+import { MAX_PARAMETERS, Statement } from "./statement";
 
 const FIRST_POLL_MS = 10;
 const SLOWEST_POLL_MS = 1000;
-
-/** ClickHouse takes 1,000 form fields, and each parameter is one. */
-const MAX_PARAMETERS = 900;
 
 /** Grows with each mutation of a table. */
 const NUMBER = "toUInt64(extract(mutation_id, '[0-9]+'))";

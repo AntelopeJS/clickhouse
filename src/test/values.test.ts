@@ -1,5 +1,7 @@
 import {
+  type EventCondition,
   EventField,
+  type EventPath,
   Filterable,
   GetEventRollup,
   GetEventStream,
@@ -187,6 +189,82 @@ describe("a filter longer than one parameter of ClickHouse", () => {
     assert.deepEqual(await idsWhere({ op: "eq", value: `${long}!` }), [
       "short",
     ]);
+  });
+});
+
+describe("a filter of more conditions than ClickHouse takes form fields", () => {
+  useRequests();
+
+  const CONDITIONS = 1100;
+  const nameOf = (number: number) => `/${number}/`;
+  const anyOf = (
+    conditionOf: (number: number) => EventCondition<EventPath<Request>>,
+  ) => [
+    { any: Array.from({ length: CONDITIONS }, (_, at) => conditionOf(at)) },
+  ];
+  const FILTERS = {
+    texts: anyOf((at) => ({ field: "uri", op: "eq", value: nameOf(at) })),
+    "parts of a text": anyOf((at) => ({
+      field: "uri",
+      op: "contains",
+      value: nameOf(at),
+    })),
+    dates: anyOf((at) => ({
+      field: "expiresAt",
+      op: "eq",
+      value: new Date(at),
+    })),
+    "paths into json": anyOf((at) => ({
+      field: "body.request.name",
+      op: "eq",
+      value: nameOf(at),
+    })),
+  };
+
+  async function newLogOfOneMore() {
+    const requests = newLog();
+    await requests.append(
+      Array.from({ length: CONDITIONS + 1 }, (_, at) => ({
+        _id: String(at),
+        at: new Date(0),
+        uri: nameOf(at),
+        expiresAt: new Date(at),
+        body: { request: { name: nameOf(at) } },
+      })),
+    );
+    return requests;
+  }
+
+  for (const [what, filter] of Object.entries(FILTERS)) {
+    it(`finds what each condition on ${what} asks for`, async () => {
+      const requests = await newLogOfOneMore();
+
+      const { events } = await requests.read({
+        filter,
+        limit: CONDITIONS + 1,
+        fields: [],
+      });
+
+      assert.deepEqual(
+        events.map(({ _id }) => Number(_id)).toSorted((a, b) => a - b),
+        Array.from({ length: CONDITIONS }, (_, at) => at),
+      );
+    });
+  }
+
+  it("rewrites and purges", async () => {
+    const requests = await newLogOfOneMore();
+
+    await requests.rewrite({ filter: FILTERS.dates, set: { uri: "/new" } });
+    const rewritten = [{ field: "uri", op: "eq", value: "/new" }] as const;
+    assert.equal(await requests.count({ filter: rewritten }), CONDITIONS);
+
+    await requests.purge({ filter: FILTERS["paths into json"] });
+    const { events } = await requests.read({ limit: 2, fields: [] });
+    assert.deepEqual(
+      events.map(({ _id }) => _id),
+      [String(CONDITIONS)],
+    );
   });
 });
 

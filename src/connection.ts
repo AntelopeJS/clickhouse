@@ -20,9 +20,21 @@ import { createTurns } from "./turns";
 const MAX_CONNECTIONS = 100;
 const MAX_CHECKS = 8;
 
+/**
+ * ClickHouse refuses a form field over 131,072 bytes. The text of a query is
+ * one, with the format that the driver adds.
+ */
+const MAX_FIELD_BYTES = 131_000;
+
 export const ANY_PARTITIONS: ClickHouseSettings = {
   max_partitions_per_insert_block: "0",
 };
+
+/** Raises the limits of ClickHouse to a query of this length. */
+function roomFor(bytes: number): ClickHouseSettings {
+  const most = String(2 * bytes);
+  return { max_query_size: most, max_ast_elements: most };
+}
 
 type Cell = string | number | boolean | null;
 
@@ -106,12 +118,17 @@ export class Connection {
     { params, queryId }: Statement = new Statement(),
     settings: ClickHouseSettings = {},
   ): Promise<Row[]> {
+    const bytes = Buffer.byteLength(query);
+    const isField = bytes <= MAX_FIELD_BYTES;
     const result = await this.#client.query({
       query,
       query_id: queryId,
       query_params: params,
+      use_multipart_params: isField,
       format: "JSONCompactEachRow",
-      clickhouse_settings: settings,
+      clickhouse_settings: isField
+        ? settings
+        : { ...settings, ...roomFor(bytes) },
     });
     return await result.json<Row>();
   }
