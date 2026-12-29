@@ -417,6 +417,63 @@ describe("the columns of a table", () => {
     ]);
   });
 
+  it("reads an element of an array in json by its index", async () => {
+    const requests = newLog();
+    const at = new Date("2026-01-01T00:00:00Z");
+    const bodies = {
+      array: { list: ["a", { name: "b" }, ["c", 3]] },
+      "big number": { list: [1.2345678901234567e20, { name: "b" }] },
+      "key 0": { list: { first: "z", 0: "a", 1: { name: "b" } } },
+      "other key": { list: { first: "a", second: { name: "b" } } },
+      "no element": { list: [] },
+      text: { list: "a" },
+    };
+    await requests.append(
+      Object.entries(bodies).map(([_id, body]) => ({ _id, at, body })),
+    );
+    const idsWhere = async (
+      field: `body.${string}`,
+      value: string | number | null,
+    ) => {
+      const { events } = await requests.read({
+        filter: [{ field, op: "eq", value }],
+        fields: [],
+        limit: 10,
+      });
+      return events.map(({ _id }) => _id).toSorted();
+    };
+
+    assert.deepEqual(await idsWhere("body.list.0", "a"), ["array", "key 0"]);
+    assert.deepEqual(await idsWhere("body.list.0", 1.2345678901234567e20), [
+      "big number",
+    ]);
+    assert.deepEqual(await idsWhere("body.list.1.name", "b"), [
+      "array",
+      "big number",
+      "key 0",
+    ]);
+    assert.deepEqual(await idsWhere("body.list.2.1", 3), ["array"]);
+    assert.deepEqual(await idsWhere("body.list.0", null), [
+      "no element",
+      "other key",
+      "text",
+    ]);
+    assert.deepEqual(await idsWhere("body.list.00", "a"), []);
+
+    const groups = await requests.aggregate({
+      groupBy: { first: "body.list.0" },
+      measures: { events: "count" },
+    });
+    assert.deepEqual(
+      new Map(groups.map(({ first, events }) => [first, events])),
+      new Map<string | number | null, number>([
+        ["a", 2],
+        [1.2345678901234567e20, 1],
+        [null, 3],
+      ]),
+    );
+  });
+
   it("stores fields named like its own columns, or like no column", async () => {
     const requests = newLog();
     const at = new Date("2026-01-01T00:00:00Z");
