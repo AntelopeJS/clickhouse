@@ -98,12 +98,38 @@ function contains(source: Source, text: string, statement: Statement): string {
   return `position(lowerUTF8(${source.as("string")}), lowerUTF8(${statement.bind("String", text)})) > 0`;
 }
 
+/** How many conditions ClickHouse may compile into one function. */
+const MAX_COMPILED = 100;
+
+/**
+ * ClickHouse compiles what it ran three times, which for an `UPDATE` on 900
+ * conditions takes over 9 s. It compiles nothing through `materialize`, and
+ * still finds the indexes that the conditions inside can use.
+ */
+function apart(condition: string): string {
+  return `materialize(${condition})`;
+}
+
+function joined(conditions: readonly string[], word: "AND" | "OR"): string {
+  if (conditions.length <= MAX_COMPILED) {
+    return `(${conditions.join(` ${word} `)})`;
+  }
+  const groups = Array.from(
+    { length: Math.ceil(conditions.length / MAX_COMPILED) },
+    (_, at) => conditions.slice(at * MAX_COMPILED, (at + 1) * MAX_COMPILED),
+  );
+  return joined(
+    groups.map((group) => apart(joined(group, word))),
+    word,
+  );
+}
+
 function anyOf(conditions: readonly string[]): string {
-  return conditions.length > 0 ? `(${conditions.join(" OR ")})` : "0";
+  return conditions.length > 0 ? joined(conditions, "OR") : "0";
 }
 
 export function allOf(conditions: readonly string[]): string {
-  return conditions.length > 0 ? `(${conditions.join(" AND ")})` : "1";
+  return conditions.length > 0 ? joined(conditions, "AND") : "1";
 }
 
 /** The events a condition is not met by, those it gives `NULL` for included. */
@@ -118,8 +144,8 @@ export function conditionSql(
   statement: Statement,
 ): string {
   const nested = (each: EventCondition) => conditionSql(types, each, statement);
-  if ("any" in condition) return anyOf(condition.any.map(nested));
-  if ("all" in condition) return allOf(condition.all.map(nested));
+  if ("any" in condition) return apart(anyOf(condition.any.map(nested)));
+  if ("all" in condition) return apart(allOf(condition.all.map(nested)));
   const source = sourceAt(types, condition.field, statement);
   switch (condition.op) {
     case "eq":
