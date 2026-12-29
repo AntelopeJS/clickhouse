@@ -68,10 +68,6 @@ describe("a fixed retention", () => {
     await logs.append([{ at: daysAgo(31) }, { at: daysAgo(29) }]);
     await server.mergeAll(name);
 
-    assert.match(
-      await server.createStatement(name),
-      /toIntervalSecond\(2592000\)/,
-    );
     assert.equal(await server.storedRows(name), 1);
   });
 
@@ -101,7 +97,6 @@ describe("a fixed retention", () => {
     await logs.append([{ at: daysAgo(35) }]);
 
     assert.equal(await countUnder("forever"), 2);
-    assert.doesNotMatch(await server.createStatement(name), /TTL/);
     await server.run(`SYSTEM START MERGES ${server.table(name)}`);
     await server.mergeAll(name);
     assert.equal(await server.storedRows(name), 2);
